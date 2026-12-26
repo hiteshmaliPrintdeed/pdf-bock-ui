@@ -1,0 +1,220 @@
+// Right inspector: Field / Clean up / Preview tabs. Field tab reflects the
+// selected block's properties (static).
+import { useState, type ReactNode } from "react";
+import {
+  SplitSquareHorizontal, SplitSquareVertical, Copy, Combine, Trash2, Bookmark, Save,
+  Upload, Trash, AlignLeft, AlignCenter, AlignRight, AlignJustify, ChevronDown, Wand2, Eye,
+} from "lucide-react";
+import { Button, IconButton, Checkbox, Select, Input, SegmentedControl, SectionLabel, Badge, cn } from "./ui";
+import { PRESET_GROUPS, type Field } from "./mock";
+import { useDoc } from "./store";
+
+function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <label className="text-[11px] font-semibold uppercase tracking-wide text-[var(--faint)]">{label}</label>
+      {children}
+      {hint && <span className="text-[11px] text-[var(--faint)]">{hint}</span>}
+    </div>
+  );
+}
+
+function FieldTab({ field }: { field: Field }) {
+  const { doc, updateField } = useDoc();
+  const live = !!doc;
+  const whenLong = (field as Field & { fitting?: "asis" | "cutoff" | "shrink" }).fitting ?? "asis";
+  const align = field.align ?? "left";
+  const lowConf = field.confidence != null && field.confidence < 0.7;
+
+  return (
+    <div className="flex flex-col gap-4 p-3">
+      {live && (field.issues > 0 || lowConf) ? (
+        <div className="flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-[#f3c6c3] bg-[#fdeceb] p-2.5">
+          {lowConf ? (
+            <div className="flex items-center gap-2 text-[12px] text-[var(--danger)]">
+              <Badge tone="danger">{Math.round((field.confidence ?? 0) * 100)}% confidence</Badge>
+              Review this block — detected with low confidence.
+            </div>
+          ) : null}
+          {(field.issueList ?? []).map((m, i) => (
+            <div key={i} className="text-[12px] text-[var(--danger)]">• {m}</div>
+          ))}
+        </div>
+      ) : null}
+      <label className="flex items-center gap-2 text-[12.5px] font-semibold">
+        <Checkbox
+          checked={field.exported}
+          title="Export to OPS"
+          onChange={(v) => live && updateField(field.id, { exported: v })}
+        /> Export this block to OPS
+      </label>
+
+      <div className="flex items-center gap-1">
+        <IconButton title="Split across"><SplitSquareHorizontal size={16} /></IconButton>
+        <IconButton title="Split down"><SplitSquareVertical size={16} /></IconButton>
+        <IconButton title="Duplicate"><Copy size={15} /></IconButton>
+        <IconButton title="Convert to virtual block"><Combine size={16} /></IconButton>
+        <IconButton title="Delete" className="ml-auto text-[var(--danger)]"><Trash2 size={15} /></IconButton>
+      </div>
+
+      <Labeled label="OnPrintShop name" hint="Letters, numbers, and underscores only.">
+        {live ? (
+          <Input value={field.name} onChange={(e) => updateField(field.id, { name: e.target.value })} style={{ fontFamily: "var(--mono)" }} />
+        ) : (
+          <Input defaultValue={field.name} style={{ fontFamily: "var(--mono)" }} />
+        )}
+      </Labeled>
+
+      <Labeled label="Preset">
+        <Select value="none">
+          <option value="none">None</option>
+          {PRESET_GROUPS.map((g) => (
+            <optgroup key={g.label} label={g.label}>
+              {g.options.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </optgroup>
+          ))}
+        </Select>
+        <div className="flex items-center gap-2 mt-1">
+          <Button variant="subtle" size="sm"><Bookmark size={13} /> Use the name</Button>
+          <Button variant="subtle" size="sm"><Save size={13} /> Save as preset</Button>
+        </div>
+      </Labeled>
+
+      <div className="flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-[var(--border-hair)] bg-[var(--surface-2)] p-2.5">
+        <div className="flex items-center gap-2">
+          <SectionLabel>Saved presets</SectionLabel>
+          <span className="text-[11px] text-[var(--faint)]">1</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-white border border-[var(--border-soft)] text-[12px]" style={{ fontFamily: "var(--mono)" }}>
+            Addressmy2 <Trash size={11} className="text-[var(--faint)]" />
+          </span>
+          <Button variant="ghost" size="sm"><Upload size={12} /> Import OPS Keys</Button>
+        </div>
+      </div>
+
+      <Labeled label="Kind">
+        <Select value={field.kind}>
+          <option value="textline">Text line</option>
+          <option value="textflow">Textflow · paragraph</option>
+          <option value="image">Picture</option>
+        </Select>
+      </Labeled>
+
+      <Labeled label="Default value">
+        {live ? (
+          <Input value={field.value} onChange={(e) => updateField(field.id, { text: e.target.value })} />
+        ) : (
+          <Input defaultValue={field.value} />
+        )}
+      </Labeled>
+
+      <Labeled label="When long">
+        <SegmentedControl
+          value={whenLong}
+          onChange={(v) => live && updateField(field.id, { fitting: v })}
+          options={[
+            { value: "asis", label: "As is", title: "Keep font size" },
+            { value: "cutoff", label: "Cut off", title: "Hide overflow" },
+            { value: "shrink", label: "Shrink to fit" },
+          ]}
+        />
+      </Labeled>
+
+      <div className="grid grid-cols-[1fr_auto] gap-2">
+        <Labeled label="Font">
+          <Input value={field.font ?? "—"} readOnly style={{ fontFamily: "var(--mono)" }} />
+        </Labeled>
+        <Labeled label="Size">
+          {live ? (
+            <Input
+              value={field.size ?? ""}
+              type="number"
+              className="w-24 text-right"
+              onChange={(e) => updateField(field.id, { size: e.target.value === "" ? null : Number(e.target.value) })}
+            />
+          ) : (
+            <Input defaultValue="15.0001" type="number" className="w-24 text-right" />
+          )}
+        </Labeled>
+      </div>
+
+      <Labeled label="Align">
+        <SegmentedControl
+          value={align}
+          onChange={(v) => live && updateField(field.id, { align: v })}
+          options={[
+            { value: "left", label: <AlignLeft size={15} />, title: "Align left" },
+            { value: "center", label: <AlignCenter size={15} />, title: "Align center" },
+            { value: "right", label: <AlignRight size={15} />, title: "Align right" },
+            { value: "justify", label: <AlignJustify size={15} />, title: "Justify" },
+          ]}
+        />
+      </Labeled>
+
+      <Labeled label="Place">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button variant="subtle" size="sm">Fill safe area</Button>
+          <Button variant="subtle" size="sm">To safe left</Button>
+          <Button variant="subtle" size="sm">To safe right</Button>
+          <Button variant="subtle" size="sm">Full safe width</Button>
+        </div>
+      </Labeled>
+
+      <button className="flex items-center gap-2 h-9 px-1 border-t border-[var(--border-hair)] text-[var(--muted)]">
+        <ChevronDown size={16} /> <span className="font-semibold">Size and position</span>
+      </button>
+    </div>
+  );
+}
+
+function PlaceholderTab({ icon: Icon, title, text }: { icon: typeof Eye; title: string; text: string }) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-2 text-center p-8 text-[var(--muted)] h-full">
+      <Icon size={28} className="text-[var(--faint)]" />
+      <div className="font-semibold">{title}</div>
+      <div className="text-[12px] text-[var(--faint)] max-w-[220px]">{text}</div>
+    </div>
+  );
+}
+
+export function Inspector({ field }: { field: Field | null }) {
+  const [tab, setTab] = useState<"field" | "cleanup" | "preview">("field");
+  const tabs = [
+    { id: "field", label: "Field" },
+    { id: "cleanup", label: "Clean up" },
+    { id: "preview", label: "Preview" },
+  ] as const;
+
+  return (
+    <aside className="w-[320px] shrink-0 bg-white border-l border-[var(--border)] flex flex-col">
+      <div className="flex items-center h-10 px-2 border-b border-[var(--border-hair)] gap-1">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            className={cn(
+              "h-8 px-3 text-[12.5px] font-semibold rounded-[var(--radius-control)] transition-colors",
+              tab === t.id ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-[var(--muted)] hover:bg-black/5",
+            )}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        {!field ? (
+          <PlaceholderTab icon={Eye} title="Pick a field" text="Select a block on the artwork or in the Fields list to edit its properties." />
+        ) : tab === "field" ? (
+          <FieldTab field={field} />
+        ) : tab === "cleanup" ? (
+          <PlaceholderTab icon={Wand2} title="Clean up" text="Trim stray whitespace, fix casing and normalize the source value before export." />
+        ) : (
+          <PlaceholderTab icon={Eye} title="Preview" text="See how this block renders with sample data across the OnPrintShop sizes." />
+        )}
+      </div>
+    </aside>
+  );
+}

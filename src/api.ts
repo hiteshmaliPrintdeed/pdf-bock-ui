@@ -1,0 +1,208 @@
+// Live backend client for the PDF Block Builder API.
+// Replaces the static mock: upload -> ingest -> poll -> blocks -> export.
+// The browser PUTs the file straight to the presigned MinIO/S3 URL, then the
+// worker ingests, detects blocks and renders previews.
+
+export const API_BASE =
+  ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE) ??
+  "http://localhost:8070";
+
+/* ── backend contract types (mirror src/pdfblock/contracts.py) ─────────── */
+export interface Rect {
+  x: number; // PDF points, top-left origin
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface Color {
+  space: "cmyk" | "rgb" | "gray" | "spot";
+  values: number[]; // 0..1 per channel
+  spot_name?: string | null;
+}
+
+export interface DetectedBlock {
+  id: string;
+  name: string;
+  kind: "text" | "image";
+  page: number;
+  rect: Rect;
+  text?: string | null;
+  font?: string | null;
+  size?: number | null;
+  color?: Color | null;
+  align: "left" | "center" | "right" | "justify";
+  fitting: "asis" | "shrink" | "cutoff";
+  rotation?: number;
+  exported: boolean;
+  confidence: number;
+  issues: string[];
+}
+
+/** Turn a backend Color (0..1 channels) into a CSS color string. */
+export function colorToCss(c?: Color | null): string {
+  if (!c || !c.values || c.values.length === 0) return "#1f2937";
+  const v = c.values;
+  const to255 = (n: number) => Math.round(Math.max(0, Math.min(1, n)) * 255);
+  if (c.space === "rgb" || c.space === "spot") {
+    if (v.length >= 3) return `rgb(${to255(v[0])}, ${to255(v[1])}, ${to255(v[2])})`;
+  }
+  if (c.space === "gray" && v.length >= 1) {
+    const g = to255(v[0]);
+    return `rgb(${g}, ${g}, ${g})`;
+  }
+  if (c.space === "cmyk" && v.length >= 4) {
+    const [cc, m, y, k] = v;
+    return `rgb(${to255((1 - cc) * (1 - k))}, ${to255((1 - m) * (1 - k))}, ${to255((1 - y) * (1 - k))})`;
+  }
+  return "#1f2937";
+}
+
+export interface PreviewUrl {
+  page: number;
+  url: string;
+  width_px: number;
+  height_px: number;
+}
+
+export interface PageBox {
+  page: number;
+  width_pt: number;
+  height_pt: number;
+}
+
+export interface DocumentView {
+  id: string;
+  filename: string;
+  kind: "pdf" | "ai" | "idml";
+  status: "uploaded" | "ingesting" | "detecting" | "ready" | "failed";
+  page_count: number;
+  pages: PageBox[];
+  blocks: DetectedBlock[];
+  warnings: string[];
+  error?: string | null;
+  preview_urls: PreviewUrl[];
+}
+
+export interface FontAsset {
+  id: string;
+  family: string;
+  style: string;
+  postscript_name: string;
+  source: string;
+  glyph_count: number;
+  units_per_em: number;
+}
+
+export interface ExportJob {
+  id: string;
+  document_id: string;
+  status: "queued" | "running" | "ready" | "failed";
+  error?: string | null;
+  download_url?: string | null;
+}
+
+/* ── low-level helpers ─────────────────────────────────────────────────── */
+async function jget<T>(path: string): Promise<T> {
+  const r = await fetch(API_BASE + path);
+  if (!r.ok) throw new Error(`GET ${path} -> ${r.status}`);
+  return r.json() as Promise<T>;
+}
+
+async function jpost<T>(path: string, body?: unknown): Promise<T> {
+  const r = await fetch(API_BASE + path, {
+    method: "POST",
+    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) throw new Error(`POST ${path} -> ${r.status}`);
+  return r.json() as Promise<T>;
+}
+
+async function jput<T>(path: string, body: unknown): Promise<T> {
+  const r = await fetch(API_BASE + path, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`PUT ${path} -> ${r.status}`);
+  return r.json() as Promise<T>;
+}
+
+/* ── documents ─────────────────────────────────────────────────────────── */
+interface CreateDocResp {
+  document_id: string;
+  upload: { method: string; url: string };
+}
+
+/** Upload a file and kick ingest. Returns the new document id. */
+export async function uploadDocument(file: File): Promise<string> {
+  const created = await jpost<CreateDocResp>("/documents", { filename: file.name });
+  const put = await fetch(created.upload.url, { method: "PUT", body: file });
+  if (!put.ok) throw new Error(`upload PUT -> ${put.status}`);
+  await jpost<DocumentView>(`/documents/${created.document_id}/ingested`);
+  return created.document_id;
+}
+
+export function getDocument(id: string): Promise<DocumentView> {
+  return jget<DocumentView>(`/documents/${id}`);
+}
+
+/** Poll until the document reaches a terminal state (ready/failed). */
+export async function waitForDocument(
+  id: string,
+  onTick?: (d: DocumentView) => void,
+  timeoutMs = 120_000,
+): Promise<DocumentView> {
+  const start = Date.now();
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    const d = await getDocument(id);
+    onTick?.(d);
+    if (d.status === "ready" || d.status === "failed") return d;
+    if (Date.now() - start > timeoutMs) throw new Error("document processing timed out");
+    await new Promise((r) => setTimeout(r, 700));
+  }
+}
+
+export function saveBlocks(id: string, blocks: DetectedBlock[]): Promise<{ saved: number }> {
+  return jput(`/documents/${id}/blocks`, { blocks });
+}
+
+/* ── export ────────────────────────────────────────────────────────────── */
+export async function startExport(id: string): Promise<string> {
+  const { job_id } = await jpost<{ job_id: string }>(`/documents/${id}/export`);
+  return job_id;
+}
+
+export function getExport(jobId: string): Promise<ExportJob> {
+  return jget<ExportJob>(`/exports/${jobId}`);
+}
+
+export async function waitForExport(jobId: string, timeoutMs = 120_000): Promise<ExportJob> {
+  const start = Date.now();
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    const j = await getExport(jobId);
+    if (j.status === "ready" || j.status === "failed") return j;
+    if (Date.now() - start > timeoutMs) throw new Error("export timed out");
+    await new Promise((r) => setTimeout(r, 700));
+  }
+}
+
+/* ── fonts ─────────────────────────────────────────────────────────────── */
+export function listFonts(): Promise<FontAsset[]> {
+  return jget<FontAsset[]>("/fonts");
+}
+
+interface CreateFontResp {
+  font_id: string;
+  upload: { method: string; url: string };
+}
+
+export async function uploadFont(file: File): Promise<FontAsset> {
+  const created = await jpost<CreateFontResp>("/fonts", { filename: file.name });
+  const put = await fetch(created.upload.url, { method: "PUT", body: file });
+  if (!put.ok) throw new Error(`font upload PUT -> ${put.status}`);
+  return jpost<FontAsset>(`/fonts/${created.font_id}/registered`);
+}

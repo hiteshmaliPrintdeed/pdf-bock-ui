@@ -1,0 +1,311 @@
+// The five section panels that fill the left column.
+import { type ReactNode } from "react";
+import {
+  RotateCw, Minimize2, Type, Image as ImageIcon, QrCode, ArrowUp, ArrowDown, Eye, Lock, X,
+  Plus, CircleCheck, Clock, Package, FileText, Database, ChevronRight, Upload, Download,
+  FilePlus2, FlaskConical, ListChecks, Link2, Layers, StickyNote, Webhook, ArrowRightCircle,
+} from "lucide-react";
+import {
+  Button, IconButton, Checkbox, Toggle, Select, SearchInput, Card, SectionLabel, Badge, cn,
+} from "./ui";
+import {
+  FIELDS, LEFT_OUT, CARD, PREP_SUMMARY, NOT_READY, FILE_PREFLIGHT, REVIEWERS_SEE, FONTS_USED, type Field,
+} from "./mock";
+import { useDoc } from "./store";
+
+function PanelHead({ title, count, actions }: { title: string; count?: string; actions?: ReactNode }) {
+  return (
+    <div className="flex items-center gap-2 px-3 h-10 border-b border-[var(--border-hair)]">
+      <span className="font-bold text-[14px]">{title}</span>
+      {count && <span className="text-[var(--faint)] text-[12px]">{count}</span>}
+      <div className="ml-auto flex items-center gap-0.5">{actions}</div>
+    </div>
+  );
+}
+
+function Scroll({ children }: { children: ReactNode }) {
+  return <div className="flex-1 min-h-0 overflow-y-auto">{children}</div>;
+}
+
+/* ── Fields ───────────────────────────────────────────────────────────── */
+function FieldRow({ field, selected, onSelect }: { field: Field; selected: boolean; onSelect: () => void }) {
+  return (
+    <div
+      onClick={onSelect}
+      className={cn(
+        "group flex items-center gap-2 pl-3 pr-2 h-9 cursor-pointer border-l-2",
+        selected ? "bg-[var(--accent-soft)] border-[var(--accent)]" : "border-transparent hover:bg-[var(--surface-2)]",
+      )}
+    >
+      <Checkbox checked={field.exported} title="Export to OPS" />
+      <span className="relative flex items-center text-[var(--muted)]">
+        <Type size={15} />
+        {field.issues > 0 && <span className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--danger)]" />}
+      </span>
+      <span className="font-[var(--mono)] text-[13px] bg-[var(--surface-2)] border border-[var(--border-hair)] rounded-[2px] px-1.5 py-0.5 truncate" style={{ fontFamily: "var(--mono)" }}>
+        {field.name}
+      </span>
+      {selected ? (
+        <div className="ml-auto flex items-center gap-0.5">
+          <IconButton title="Move up" className="h-6 w-6"><ArrowUp size={14} /></IconButton>
+          <IconButton title="Move down" className="h-6 w-6"><ArrowDown size={14} /></IconButton>
+          <IconButton title="Hide" className="h-6 w-6"><Eye size={14} /></IconButton>
+          <IconButton title="Lock" className="h-6 w-6"><Lock size={13} /></IconButton>
+          <IconButton title="Delete" className="h-6 w-6"><X size={14} /></IconButton>
+        </div>
+      ) : (
+        <span className="ml-auto text-[12px] text-[var(--faint)]">{field.kindLabel}</span>
+      )}
+    </div>
+  );
+}
+
+export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | null; onSelect: (id: string) => void }) {
+  const { doc, fields, page } = useDoc();
+  const live = !!doc;
+  const list = live ? fields : FIELDS;
+  const pageLabel = live ? `${list.length} on page ${page + 1}` : CARD.shown;
+  return (
+    <div className="flex flex-col h-full">
+      <PanelHead
+        title="Fields"
+        count={pageLabel}
+        actions={
+          <>
+            <IconButton title="Find fields again"><RotateCw size={15} /></IconButton>
+            <IconButton title="Close all groups"><Minimize2 size={15} /></IconButton>
+          </>
+        }
+      />
+      <div className="p-3 flex flex-col gap-2.5 border-b border-[var(--border-hair)]">
+        <div className="grid grid-cols-3 gap-2">
+          <Button variant="default"><Type size={15} /> Text</Button>
+          <Button variant="default"><ImageIcon size={15} /> Picture</Button>
+          <Button variant="default"><QrCode size={15} /> Combine</Button>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="flex-1"><SearchInput placeholder="Find a field" /></div>
+          <Select value="all" className="w-28">
+            <option value="all">All</option>
+            <option value="text">Text</option>
+            <option value="image">Picture</option>
+            <option value="warnings">Not ready</option>
+            <option value="excluded">Left out</option>
+          </Select>
+        </div>
+      </div>
+      <Scroll>
+        <div className="flex items-center gap-2 px-3 h-8 bg-[var(--surface-2)] text-[12px] text-[var(--muted)] font-semibold sticky top-0">
+          <FileText size={13} /> Page {live ? page + 1 : 1}
+          <span className="ml-auto text-[var(--faint)] font-normal">{list.length} field{list.length === 1 ? "" : "s"}</span>
+        </div>
+        {list.length === 0 && live ? (
+          <div className="px-3 py-4 text-[12px] text-[var(--faint)]">No blocks on this page.</div>
+        ) : null}
+        {list.map((f) => (
+          <FieldRow key={f.id} field={f} selected={f.id === selectedId} onSelect={() => onSelect(f.id)} />
+        ))}
+
+        <div className="flex items-center gap-2 px-3 h-8 bg-[var(--surface-2)] text-[12px] text-[var(--muted)] font-semibold mt-1">
+          Left out <Badge tone="neutral">{LEFT_OUT.length}</Badge>
+        </div>
+        {LEFT_OUT.map((o) => (
+          <div key={o.id} className="flex items-center gap-2 pl-3 pr-2 h-9 hover:bg-[var(--surface-2)]">
+            <ImageIcon size={15} className="text-[var(--faint)]" />
+            <span style={{ fontFamily: "var(--mono)" }} className="text-[13px] text-[var(--muted)]">{o.label}</span>
+            <Button size="sm" variant="subtle" className="ml-auto"><Plus size={13} /> Include</Button>
+          </div>
+        ))}
+
+        <div className="flex items-center gap-2 px-3 h-8 bg-[var(--surface-2)] text-[12px] text-[var(--muted)] font-semibold mt-1">
+          <Database size={13} /> Data sources <Badge tone="neutral">0</Badge>
+        </div>
+        <div className="p-3">
+          <Button variant="subtle" className="w-full"><Plus size={14} /> Add a data source</Button>
+        </div>
+      </Scroll>
+    </div>
+  );
+}
+
+/* ── PDF prep ─────────────────────────────────────────────────────────── */
+const PREP_ICON = { font: Type, clock: Clock, box: Package } as const;
+export function PdfPrepPanel() {
+  return (
+    <div className="flex flex-col h-full">
+      <PanelHead title="PDF prep" />
+      <Scroll>
+        <div className="p-3 flex flex-col gap-3">
+          <Card className="p-3">
+            <div className="flex items-center gap-2">
+              <CircleCheck size={16} className="text-[var(--ok)]" />
+              <span className="font-semibold">Ready to generate</span>
+              <Badge tone="danger" className="ml-auto">{CARD.notReady} not ready</Badge>
+            </div>
+            <div className="mt-2.5 flex flex-col gap-1.5">
+              {PREP_SUMMARY.map((s) => {
+                const Icon = PREP_ICON[s.icon as keyof typeof PREP_ICON];
+                return (
+                  <div key={s.text} className="flex items-center gap-2 text-[var(--muted)]">
+                    <Icon size={14} className="text-[var(--faint)]" /> {s.text}
+                  </div>
+                );
+              })}
+            </div>
+            <Button variant="subtle" className="w-full mt-3"><RotateCw size={14} /> Check again</Button>
+          </Card>
+
+          <Card className="p-3">
+            <SectionLabel className="mb-2 flex items-center gap-1.5"><Package size={13} /> Page boxes</SectionLabel>
+            <label className="text-[12px] text-[var(--muted)]">Pages</label>
+            <Select value="this" className="w-full mt-1 mb-2"><option value="this">This page</option><option value="all">All pages</option></Select>
+            <label className="text-[12px] text-[var(--muted)]">Crop to</label>
+            <Select value="none" className="w-full mt-1 mb-2"><option value="none">No crop</option><option value="trim">Trim</option></Select>
+            <div className="grid grid-cols-2 gap-2 my-2">
+              {["Remove Crop", "Remove Bleed", "Remove Trim", "Remove Art"].map((l) => (
+                <label key={l} className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
+                  <Checkbox checked={false} /> {l}
+                </label>
+              ))}
+            </div>
+            <Button variant="default" className="w-full mt-1"><CircleCheck size={14} /> Apply</Button>
+          </Card>
+
+          <Card className="p-3 flex items-center gap-2">
+            <Type size={15} className="text-[var(--faint)]" />
+            <span className="font-semibold">Fonts</span>
+            <Badge tone="neutral" className="ml-1">75</Badge>
+            <Button variant="subtle" size="sm" className="ml-auto"><RotateCw size={13} /> Check fonts</Button>
+          </Card>
+
+          <button className="flex items-center gap-2 px-3 h-10 bg-white border border-[var(--border)] rounded-[var(--radius-card)] hover:bg-[var(--surface-2)]">
+            <FlaskConical size={15} className="text-[var(--faint)]" />
+            <span className="font-semibold">Auto-configure</span>
+            <ChevronRight size={16} className="ml-auto text-[var(--faint)]" />
+          </button>
+        </div>
+      </Scroll>
+    </div>
+  );
+}
+
+/* ── File info ────────────────────────────────────────────────────────── */
+const TONE_ICON = { warn: Clock, ok: CircleCheck } as const;
+export function FileInfoPanel() {
+  return (
+    <div className="flex flex-col h-full">
+      <PanelHead title="File info" />
+      <Scroll>
+        <div className="p-3 flex flex-col gap-3">
+          <Card className="p-3">
+            <div className="flex items-center gap-2 mb-2">
+              <FileText size={16} className="text-[var(--accent)]" />
+              <span className="font-semibold">{CARD.file}</span>
+            </div>
+            {[["Kept until", "Jan 23"], ["Pages", "1"], ["Size", CARD.trim]].map(([k, v]) => (
+              <div key={k} className="flex items-center justify-between py-0.5 text-[12.5px]">
+                <span className="text-[var(--muted)]">{k}</span>
+                <span style={{ fontFamily: k === "Size" ? "var(--mono)" : undefined }}>{v}</span>
+              </div>
+            ))}
+          </Card>
+
+          <div>
+            <SectionLabel className="mb-2 flex items-center gap-1.5"><ListChecks size={13} /> Preflight <Badge tone="warn">3 warnings</Badge></SectionLabel>
+            <div className="flex flex-col gap-2">
+              {FILE_PREFLIGHT.map((p, i) => {
+                const Icon = TONE_ICON[p.tone as keyof typeof TONE_ICON];
+                return (
+                  <Card key={i} className="p-2.5">
+                    <div className="flex gap-2">
+                      <Icon size={15} className={p.tone === "warn" ? "text-[var(--warn)] mt-0.5" : "text-[var(--ok)] mt-0.5"} />
+                      <div className="flex-1">
+                        <div className="text-[12.5px] text-[var(--muted)]">{p.text}</div>
+                        {p.action && <Button variant="subtle" size="sm" className="mt-2">{p.action}</Button>}
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <SectionLabel className="mb-2">Reviewers see</SectionLabel>
+            <div className="flex flex-col gap-2">
+              {REVIEWERS_SEE.map((r, i) => (
+                <div key={i} className="flex gap-2 text-[12px] text-[var(--muted)] leading-snug">
+                  <span className="mt-1 h-1.5 w-1.5 rounded-full bg-[var(--faint)] shrink-0" /> {r}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </Scroll>
+    </div>
+  );
+}
+
+/* ── Records ──────────────────────────────────────────────────────────── */
+export function RecordsPanel() {
+  return (
+    <div className="flex flex-col h-full">
+      <PanelHead title="Records" />
+      <Scroll>
+        <div className="p-3 flex flex-col gap-3">
+          <Card className="p-3">
+            <SectionLabel className="mb-2 flex items-center gap-1.5"><Database size={13} /> Records</SectionLabel>
+            <Button variant="default" className="w-full mb-2"><Upload size={14} /> Upload a list</Button>
+            <Button variant="subtle" className="w-full" disabled><FilePlus2 size={14} /> Add changes only</Button>
+          </Card>
+          <Card className="p-3">
+            <SectionLabel className="mb-2 flex items-center gap-1.5"><ListChecks size={13} /> Check</SectionLabel>
+            <label className="flex items-center gap-2 text-[12.5px] text-[var(--muted)]">
+              <Toggle on={false} /> Include flagged records
+            </label>
+          </Card>
+          <Card className="p-3">
+            <SectionLabel className="mb-2 flex items-center gap-1.5"><Package size={13} /> Make</SectionLabel>
+            <Button variant="primary" className="w-full mb-2"><CircleCheck size={14} /> Make all</Button>
+            <Button variant="subtle" className="w-full mb-2" disabled>Make changes only</Button>
+            <Button variant="subtle" className="w-full" disabled><Download size={14} /> Download ZIP</Button>
+          </Card>
+        </div>
+      </Scroll>
+    </div>
+  );
+}
+
+/* ── Proof ────────────────────────────────────────────────────────────── */
+function ProofGroup({ icon: Icon, title, toggle }: { icon: typeof Link2; title: string; toggle?: boolean }) {
+  return (
+    <div className="flex items-center gap-2 px-3 h-11 bg-white border border-[var(--border)] rounded-[var(--radius-card)]">
+      <Icon size={15} className="text-[var(--faint)]" />
+      <span className="font-semibold">{title}</span>
+      {toggle ? <Toggle on className="ml-auto" /> : <IconButton title={`Add ${title}`} className="ml-auto"><Plus size={16} /></IconButton>}
+    </div>
+  );
+}
+export function ProofPanel() {
+  return (
+    <div className="flex flex-col h-full">
+      <PanelHead title="Proof" />
+      <Scroll>
+        <div className="p-3 flex flex-col gap-2.5">
+          <ProofGroup icon={Link2} title="Proof links" />
+          <ProofGroup icon={Layers} title="Stages" />
+          <div className="flex items-center gap-2 px-3 h-11 bg-white border border-[var(--border)] rounded-[var(--radius-card)]">
+            <StickyNote size={15} className="text-[var(--faint)]" />
+            <span className="font-semibold">Notes</span>
+            <span className="ml-2 text-[12px] text-[var(--muted)]">Open notes only</span>
+            <Toggle on className="ml-auto" />
+          </div>
+          <ProofGroup icon={Webhook} title="Webhooks" />
+        </div>
+      </Scroll>
+    </div>
+  );
+}
+
+/* unused imports kept intentionally minimal */
+export const _icons = { ArrowRightCircle };
