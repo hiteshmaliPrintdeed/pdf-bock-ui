@@ -6,8 +6,10 @@ import {
 } from "react";
 import {
   uploadDocument, waitForDocument, getDocument, saveBlocks, startExport, waitForExport,
-  colorToCss, type DocumentView, type DetectedBlock,
+  reclassifyBlock, resetBlock, colorToCss,
+  type DocumentView, type DetectedBlock, type BlockRolePatch, type ExportBlockedPayload,
 } from "./api";
+import { ROLE_META, blockPaint, isLockedRole, isHiddenRole } from "./roles";
 import type { Field } from "./mock";
 
 type DocPhase = "idle" | "uploading" | "processing" | "ready" | "failed";
@@ -16,6 +18,8 @@ type ExportPhase = "idle" | "running" | "ready" | "failed";
 function blockToField(b: DetectedBlock, page: { width_pt: number; height_pt: number } | undefined, badge: number): Field {
   const pw = page?.width_pt || 1;
   const ph = page?.height_pt || 1;
+  const paint = blockPaint(b);
+  const meta = ROLE_META[b.content_role];
   return {
     id: b.id,
     name: b.name,
@@ -38,6 +42,21 @@ function blockToField(b: DetectedBlock, page: { width_pt: number; height_pt: num
     confidence: b.confidence,
     page: b.page,
     issueList: b.issues,
+    // content-role classification
+    role: b.content_role,
+    roleLabel: meta?.label ?? b.content_role,
+    roleColor: paint.color,
+    roleSoft: paint.soft,
+    roleConfidence: b.role_confidence,
+    detectedRole: b.detected_role,
+    roleOverridden: b.role_overridden,
+    requiresReview: b.requires_review,
+    reviewReasons: b.review_reasons ?? [],
+    protectedBlock: b.protected,
+    editable: b.editable,
+    locked: isLockedRole(b.content_role) || b.protected,
+    hiddenRole: isHiddenRole(b.content_role),
+    cleanup: b.cleanup,
   };
 }
 
@@ -54,11 +73,19 @@ export interface DocStore {
   setSelectedId: (id: string | null) => void;
   upload: (file: File) => Promise<void>;
   updateField: (id: string, patch: Partial<DetectedBlock>) => void;
+  reclassify: (id: string, patch: BlockRolePatch) => Promise<void>;
+  resetRole: (id: string) => Promise<void>;
+  refresh: () => Promise<void>;
+  roleBusyId: string | null;
   save: () => Promise<void>;
   saving: boolean;
   exportPhase: ExportPhase;
   exportUrl: string | null;
+  exportBlocked: ExportBlockedPayload | null;
+  clearExportBlocked: () => void;
   doExport: () => Promise<void>;
+  compareOpen: boolean;
+  setCompareOpen: (v: boolean) => void;
 }
 
 const Ctx = createContext<DocStore | null>(null);
@@ -72,11 +99,15 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const [saving, setSaving] = useState(false);
   const [exportPhase, setExportPhase] = useState<ExportPhase>("idle");
   const [exportUrl, setExportUrl] = useState<string | null>(null);
+  const [exportBlocked, setExportBlocked] = useState<ExportBlockedPayload | null>(null);
+  const [roleBusyId, setRoleBusyId] = useState<string | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
 
   const upload = useCallback(async (file: File) => {
     setError(null);
     setExportPhase("idle");
     setExportUrl(null);
+    setExportBlocked(null);
     setPhase("uploading");
     setDoc(null);
     setSelectedId(null);
@@ -106,6 +137,48 @@ export function DocProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  // Reclassify a block's content role (and/or editable/protected). The PATCH
+  // returns the whole updated document, so we swap it in wholesale.
+  const reclassify = useCallback(async (id: string, patch: BlockRolePatch) => {
+    if (!doc) return;
+    setRoleBusyId(id);
+    try {
+      const updated = await reclassifyBlock(doc.id, id, patch);
+      setDoc(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRoleBusyId(null);
+    }
+  }, [doc]);
+
+  // Reset a block back to its detected_role.
+  const resetRole = useCallback(async (id: string) => {
+    if (!doc) return;
+    setRoleBusyId(id);
+    try {
+      const updated = await resetBlock(doc.id, id);
+      setDoc(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRoleBusyId(null);
+    }
+  }, [doc]);
+
+  // Re-fetch the document from the server, discarding unsaved local edits (Undo).
+  const refresh = useCallback(async () => {
+    if (!doc) return;
+    try {
+      const fresh = await getDocument(doc.id);
+      setDoc(fresh);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [doc]);
+
+  const clearExportBlocked = useCallback(() => setExportBlocked(null), []);
+
   const save = useCallback(async () => {
     if (!doc) return;
     setSaving(true);
@@ -122,10 +195,18 @@ export function DocProvider({ children }: { children: ReactNode }) {
     if (!doc) return;
     setExportPhase("running");
     setExportUrl(null);
+    setExportBlocked(null);
     try {
       await saveBlocks(doc.id, doc.blocks); // persist edits before exporting
-      const jobId = await startExport(doc.id);
-      const job = await waitForExport(jobId);
+      const res = await startExport(doc.id);
+      if (!res.ok) {
+        // 409: blocks still need review — surface the blocked payload.
+        setExportBlocked(res.blocked);
+        setExportPhase("failed");
+        setError(res.blocked.error);
+        return;
+      }
+      const job = await waitForExport(res.job_id);
       if (job.status === "ready" && job.download_url) {
         setExportPhase("ready");
         setExportUrl(job.download_url);
@@ -154,8 +235,10 @@ export function DocProvider({ children }: { children: ReactNode }) {
 
   const value: DocStore = {
     phase, doc, error, page, setPage, fields, allFields, preview,
-    selectedId, setSelectedId, upload, updateField, save, saving,
-    exportPhase, exportUrl, doExport,
+    selectedId, setSelectedId, upload, updateField,
+    reclassify, resetRole, refresh, roleBusyId, save, saving,
+    exportPhase, exportUrl, exportBlocked, clearExportBlocked, doExport,
+    compareOpen, setCompareOpen,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -1,5 +1,6 @@
 // Static mock data for the PDF Block Builder UI shell.
 // Nothing here is wired to a backend — it only feeds the presentation.
+import type { ContentRole } from "./api";
 
 export type SectionId = "fields" | "pdfprep" | "fileinfo" | "records" | "proof";
 export type FieldKind = "textline" | "textflow" | "image";
@@ -30,6 +31,26 @@ export interface Field {
   confidence?: number;
   page?: number;
   issueList?: string[];
+  // ── content-role classification (live mode only) ──
+  role?: ContentRole;
+  roleLabel?: string;
+  /** strong overlay color resolved from role + cleanup/review precedence */
+  roleColor?: string;
+  /** faint fill behind a selected overlay */
+  roleSoft?: string;
+  roleConfidence?: number;
+  detectedRole?: ContentRole;
+  roleOverridden?: boolean;
+  requiresReview?: boolean;
+  reviewReasons?: string[];
+  /** artwork preserved, not an editable field */
+  protectedBlock?: boolean;
+  editable?: boolean;
+  /** logo / brand — drawn locked, not selectable-to-edit */
+  locked?: boolean;
+  /** hidden from the default editable-fields list */
+  hiddenRole?: boolean;
+  cleanup?: string | null;
 }
 
 export const FIELDS: Field[] = [

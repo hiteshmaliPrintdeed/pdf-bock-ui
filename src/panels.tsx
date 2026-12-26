@@ -1,9 +1,10 @@
 // The five section panels that fill the left column.
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   RotateCw, Minimize2, Type, Image as ImageIcon, QrCode, ArrowUp, ArrowDown, Eye, Lock, X,
   Plus, CircleCheck, Clock, Package, FileText, Database, ChevronRight, Upload, Download,
   FilePlus2, FlaskConical, ListChecks, Link2, Layers, StickyNote, Webhook, ArrowRightCircle,
+  AlertTriangle,
 } from "lucide-react";
 import {
   Button, IconButton, Checkbox, Toggle, Select, SearchInput, Card, SectionLabel, Badge, cn,
@@ -45,6 +46,16 @@ function FieldRow({ field, selected, onSelect }: { field: Field; selected: boole
       <span className="font-[var(--mono)] text-[13px] bg-[var(--surface-2)] border border-[var(--border-hair)] rounded-[2px] px-1.5 py-0.5 truncate" style={{ fontFamily: "var(--mono)" }}>
         {field.name}
       </span>
+      {field.role ? (
+        <span
+          className="inline-flex items-center gap-1 shrink-0 text-[10.5px] font-semibold"
+          style={{ color: field.roleColor ?? "var(--muted)" }}
+          title={`${field.roleLabel ?? field.role}${field.roleConfidence != null ? ` · ${Math.round(field.roleConfidence * 100)}%` : ""}`}
+        >
+          <span className="h-2 w-2 rounded-[2px]" style={{ background: field.roleColor ?? "var(--muted)" }} />
+          {field.roleConfidence != null ? `${Math.round(field.roleConfidence * 100)}%` : ""}
+        </span>
+      ) : null}
       {selected ? (
         <div className="ml-auto flex items-center gap-0.5">
           <IconButton title="Move up" className="h-6 w-6"><ArrowUp size={14} /></IconButton>
@@ -60,10 +71,42 @@ function FieldRow({ field, selected, onSelect }: { field: Field; selected: boole
   );
 }
 
+/** Banner surfaced when the last export returned HTTP 409 (blocks need review). */
+function ExportBlockedBanner({ onSelect }: { onSelect: (id: string) => void }) {
+  const { exportBlocked, clearExportBlocked } = useDoc();
+  if (!exportBlocked) return null;
+  return (
+    <div className="m-3 mb-0 flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-[#f3c6c3] bg-[#fdeceb] p-2.5">
+      <div className="flex items-start gap-2">
+        <AlertTriangle size={15} className="text-[var(--danger)] mt-0.5 shrink-0" />
+        <div className="flex-1 text-[12.5px] font-semibold text-[var(--danger)]">{exportBlocked.error}</div>
+        <IconButton title="Dismiss" className="h-5 w-5 -mt-0.5" onClick={clearExportBlocked}><X size={13} /></IconButton>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        {exportBlocked.blocked.map((b) => (
+          <button
+            key={b.block_id}
+            onClick={() => onSelect(b.block_id)}
+            className="text-left rounded-[var(--radius-control)] border border-[#f3c6c3] bg-white px-2 py-1.5 hover:bg-[#fff6f5]"
+          >
+            <div className="text-[12px] font-semibold" style={{ fontFamily: "var(--mono)" }}>{b.name}</div>
+            {b.reasons.map((r, i) => (
+              <div key={i} className="text-[11.5px] text-[var(--muted)] leading-snug">• {r}</div>
+            ))}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | null; onSelect: (id: string) => void }) {
   const { doc, fields, page } = useDoc();
+  const [showAll, setShowAll] = useState(false);
   const live = !!doc;
-  const list = live ? fields : FIELDS;
+  // Hide locked art / shadow / decoration from the editable list unless "Show all".
+  const hiddenCount = live ? fields.filter((f) => f.hiddenRole).length : 0;
+  const list = live ? (showAll ? fields : fields.filter((f) => !f.hiddenRole)) : FIELDS;
   const pageLabel = live ? `${list.length} on page ${page + 1}` : CARD.shown;
   return (
     <div className="flex flex-col h-full">
@@ -77,6 +120,7 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
           </>
         }
       />
+      <ExportBlockedBanner onSelect={onSelect} />
       <div className="p-3 flex flex-col gap-2.5 border-b border-[var(--border-hair)]">
         <div className="grid grid-cols-3 gap-2">
           <Button variant="default"><Type size={15} /> Text</Button>
@@ -93,6 +137,13 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
             <option value="excluded">Left out</option>
           </Select>
         </div>
+        {live && hiddenCount > 0 ? (
+          <label className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
+            <Toggle on={showAll} onChange={setShowAll} />
+            Show locked &amp; decorative blocks
+            <Badge tone="neutral" className="ml-auto">{hiddenCount} hidden</Badge>
+          </label>
+        ) : null}
       </div>
       <Scroll>
         <div className="flex items-center gap-2 px-3 h-8 bg-[var(--surface-2)] text-[12px] text-[var(--muted)] font-semibold sticky top-0">

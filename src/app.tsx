@@ -3,6 +3,7 @@ import { TopBar, FileTabBar, IconRail, SectionTabs } from "./chrome";
 import { CanvasStage, CanvasFooter } from "./canvas";
 import { FieldsPanel, PdfPrepPanel, FileInfoPanel, RecordsPanel, ProofPanel } from "./panels";
 import { Inspector } from "./inspector";
+import { Compare } from "./compare";
 import { Button, IconButton, Card, SectionLabel, Badge, Select, SegmentedControl } from "./ui";
 import {
   FIELDS, NOT_READY, PAGE_BOXES, FONTS_USED, type SectionId,
@@ -199,6 +200,7 @@ export function App() {
         {/* right */}
         {rightRail}
       </div>
+      <Compare />
     </div>
   );
 }

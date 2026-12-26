@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { IconButton, Select, cn } from "./ui";
 import { FIELDS, CARD, type Field } from "./mock";
+import { ROLE_LEGEND } from "./roles";
 import { useDoc } from "./store";
 
 function CanvasToolbar() {
@@ -101,34 +102,66 @@ function FloatingFieldToolbar({ field }: { field: Field }) {
   );
 }
 
+function RoleLegend() {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 h-auto px-2.5 py-1.5 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-card)] text-[11px] text-[var(--muted)]">
+      {ROLE_LEGEND.map((l) => (
+        <span key={l.label} className="inline-flex items-center gap-1.5">
+          <span className="h-2.5 w-2.5 rounded-[2px]" style={{ background: l.color }} />
+          {l.label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function FieldOverlay({ field, selected, onSelect }: { field: Field; selected: boolean; onSelect: () => void }) {
+  // Role color (live mode) with a backward-compatible accent fallback (mock mode).
+  const color = field.roleColor ?? "var(--accent)";
+  const soft = field.roleSoft ?? "var(--accent-soft)";
+  const locked = !!field.locked;
   return (
     <div
       role="button"
       tabIndex={0}
       onClick={onSelect}
+      title={field.roleLabel ? `${field.roleLabel}${field.roleConfidence != null ? ` · ${Math.round(field.roleConfidence * 100)}%` : ""}` : undefined}
       className={cn(
-        "absolute group cursor-pointer",
+        "absolute group",
+        locked ? "cursor-default" : "cursor-pointer",
         selected ? "z-10" : "z-0",
       )}
       style={{ left: `${field.box.x}%`, top: `${field.box.y}%`, width: `${field.box.w}%`, height: `${field.box.h}%` }}
     >
       <span
-        className={cn(
-          "absolute inset-0 rounded-[1px]",
-          selected
-            ? "border-2 border-[var(--accent)] bg-[var(--accent)]/5"
-            : "border border-dashed border-[var(--accent)]/60 group-hover:border-[var(--accent)]",
-        )}
+        className="absolute inset-0 rounded-[1px]"
+        style={{
+          borderColor: color,
+          borderWidth: selected ? 2 : 1,
+          // locked art gets a solid border; everything else dashes until hovered/selected.
+          borderStyle: selected || locked ? "solid" : "dashed",
+          background: selected ? soft : "transparent",
+          opacity: selected || locked ? 1 : 0.7,
+        }}
       />
+      {/* lock affordance for logo / brand / protected artwork */}
+      {locked && (
+        <span
+          className="absolute -top-1.5 -left-1.5 h-4 w-4 rounded-full text-white flex items-center justify-center shadow"
+          style={{ background: color }}
+          title="Locked artwork — preserved, not an editable field"
+        >
+          <Lock size={10} />
+        </span>
+      )}
       {/* preflight badge */}
       <span className="absolute -top-1.5 -right-1.5 h-4 min-w-4 px-1 rounded-full bg-[var(--danger)] text-white text-[9px] font-bold flex items-center justify-center shadow">
         {field.badge}
       </span>
-      {selected && (
+      {selected && !locked && (
         <>
           {["-left-1 -top-1", "-right-1 -top-1", "-left-1 -bottom-1", "-right-1 -bottom-1"].map((p) => (
-            <span key={p} className={cn("absolute h-2 w-2 bg-white border border-[var(--accent)] rounded-[1px]", p)} />
+            <span key={p} className={cn("absolute h-2 w-2 bg-white rounded-[1px]", p)} style={{ border: `1px solid ${color}` }} />
           ))}
           <FloatingFieldToolbar field={field} />
         </>
@@ -147,6 +180,7 @@ export function CanvasStage({ selectedId, onSelect }: { selectedId: string | nul
   return (
     <div className="flex-1 min-h-0 flex flex-col items-center justify-start overflow-auto bg-[var(--bg-app)] p-4 gap-3">
       <CanvasToolbar />
+      {live ? <RoleLegend /> : null}
       {phase === "processing" || phase === "uploading" ? (
         <div className="text-[13px] text-[var(--muted)] mt-6">
           {phase === "uploading" ? "Uploading…" : "Detecting blocks…"}

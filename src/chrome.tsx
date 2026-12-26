@@ -3,7 +3,7 @@ import { useRef } from "react";
 import {
   Stamp, FileText, Store, Settings2, ChevronsUpDown, ChevronDown, Plus, X, Folder,
   Undo2, Redo2, Clock, ClipboardCheck, ScanEye, Download, MousePointer2, Type, Image as ImageIcon,
-  QrCode, Ruler, Hand, Rows3, Wrench, Info, Database, HelpCircle, Loader2, Upload,
+  QrCode, Ruler, Hand, Rows3, Wrench, Info, Database, HelpCircle, Loader2, Upload, GitCompare,
 } from "lucide-react";
 import { Button, IconButton, cn } from "./ui";
 import { SECTIONS, CARD, type SectionId } from "./mock";
@@ -54,7 +54,7 @@ export function TopBar() {
 }
 
 export function FileTabBar() {
-  const { doc, phase, allFields, upload, doExport, exportPhase, exportUrl } = useDoc();
+  const { doc, phase, allFields, upload, doExport, exportPhase, exportUrl, setCompareOpen } = useDoc();
   const fileRef = useRef<HTMLInputElement>(null);
   const busy = phase === "uploading" || phase === "processing";
 
@@ -111,6 +111,7 @@ export function FileTabBar() {
             <Download size={15} /> Download OPS zip
           </a>
         ) : null}
+        <Button variant="default" size="md" disabled={!doc} onClick={() => setCompareOpen(true)}><GitCompare size={15} /> Compare</Button>
         <Button variant="default" size="md"><ScanEye size={15} /> Proof</Button>
         <Button
           variant="primary"

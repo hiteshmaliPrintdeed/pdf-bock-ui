@@ -21,6 +21,31 @@ export interface Color {
   spot_name?: string | null;
 }
 
+/** Content-role classification assigned by the detector (or set by staff). */
+export type ContentRole =
+  | "dynamic_text"
+  | "dynamic_image"
+  | "static_text"
+  | "brand_wordmark"
+  | "logo"
+  | "text_shadow"
+  | "decoration"
+  | "background"
+  | "manual_review";
+
+/** All roles, in the order shown in the reclassify dropdown. */
+export const CONTENT_ROLES: ContentRole[] = [
+  "dynamic_text",
+  "dynamic_image",
+  "static_text",
+  "brand_wordmark",
+  "logo",
+  "text_shadow",
+  "decoration",
+  "background",
+  "manual_review",
+];
+
 export interface DetectedBlock {
   id: string;
   name: string;
@@ -36,7 +61,18 @@ export interface DetectedBlock {
   rotation?: number;
   exported: boolean;
   confidence: number;
+  source?: string | null;
   issues: string[];
+  cleanup?: string | null;
+  // ── content-role classification (added with the before/after feature) ──
+  content_role: ContentRole;
+  role_confidence: number;
+  protected: boolean;
+  editable: boolean;
+  detected_role: ContentRole;
+  role_overridden: boolean;
+  requires_review: boolean;
+  review_reasons: string[];
 }
 
 /** Turn a backend Color (0..1 channels) into a CSS color string. */
@@ -129,6 +165,16 @@ async function jput<T>(path: string, body: unknown): Promise<T> {
   return r.json() as Promise<T>;
 }
 
+async function jpatch<T>(path: string, body: unknown): Promise<T> {
+  const r = await fetch(API_BASE + path, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`PATCH ${path} -> ${r.status}`);
+  return r.json() as Promise<T>;
+}
+
 /* ── documents ─────────────────────────────────────────────────────────── */
 interface CreateDocResp {
   document_id: string;
@@ -169,10 +215,67 @@ export function saveBlocks(id: string, blocks: DetectedBlock[]): Promise<{ saved
   return jput(`/documents/${id}/blocks`, { blocks });
 }
 
+/* ── block reclassification ────────────────────────────────────────────── */
+export interface BlockRolePatch {
+  content_role?: ContentRole;
+  editable?: boolean;
+  protected?: boolean;
+}
+
+/** PATCH a block's content role / editable / protected flags. Returns the updated document. */
+export function reclassifyBlock(
+  docId: string,
+  blockId: string,
+  patch: BlockRolePatch,
+): Promise<DocumentView> {
+  return jpatch<DocumentView>(`/documents/${docId}/blocks/${blockId}`, patch);
+}
+
+/** Reset a block back to its detected_role. Returns the updated document. */
+export function resetBlock(docId: string, blockId: string): Promise<DocumentView> {
+  return jpost<DocumentView>(`/documents/${docId}/blocks/${blockId}/reset`);
+}
+
+/* ── preview ───────────────────────────────────────────────────────────── */
+export type PreviewVariant = "original" | "cleaned" | "personalized";
+
+/** Build a page-preview URL. Omitting `variant` keeps the current/default behavior. */
+export function previewUrl(docId: string, page: number, variant?: PreviewVariant): string {
+  const q = new URLSearchParams({ page: String(page) });
+  if (variant) q.set("variant", variant);
+  return `${API_BASE}/documents/${docId}/preview?${q.toString()}`;
+}
+
 /* ── export ────────────────────────────────────────────────────────────── */
-export async function startExport(id: string): Promise<string> {
-  const { job_id } = await jpost<{ job_id: string }>(`/documents/${id}/export`);
-  return job_id;
+export interface ExportBlockedBlock {
+  block_id: string;
+  name: string;
+  reasons: string[];
+}
+
+export interface ExportBlockedPayload {
+  error: string;
+  blocked: ExportBlockedBlock[];
+}
+
+export type ExportResult =
+  | { ok: true; job_id: string }
+  | { ok: false; blocked: ExportBlockedPayload };
+
+/**
+ * Kick an export. On success resolves `{ ok: true, job_id }`. When the backend
+ * refuses with HTTP 409 (blocks still need review) it resolves
+ * `{ ok: false, blocked }` rather than throwing, so the UI can surface it.
+ */
+export async function startExport(id: string): Promise<ExportResult> {
+  const r = await fetch(API_BASE + `/documents/${id}/export`, { method: "POST" });
+  if (r.status === 409) {
+    const blocked = (await r.json()) as ExportBlockedPayload;
+    return { ok: false, blocked };
+  }
+  if (!r.ok) throw new Error(`POST /documents/${id}/export -> ${r.status}`);
+  const { job_id } = (await r.json()) as { job_id: string };
+  return { ok: true, job_id };
 }
 
 export function getExport(jobId: string): Promise<ExportJob> {

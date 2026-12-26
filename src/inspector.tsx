@@ -4,9 +4,12 @@ import { useState, type ReactNode } from "react";
 import {
   SplitSquareHorizontal, SplitSquareVertical, Copy, Combine, Trash2, Bookmark, Save,
   Upload, Trash, AlignLeft, AlignCenter, AlignRight, AlignJustify, ChevronDown, Wand2, Eye,
+  Undo2, RotateCcw, ShieldCheck, Loader2, Lock,
 } from "lucide-react";
 import { Button, IconButton, Checkbox, Select, Input, SegmentedControl, SectionLabel, Badge, cn } from "./ui";
 import { PRESET_GROUPS, type Field } from "./mock";
+import { CONTENT_ROLES } from "./api";
+import { ROLE_META } from "./roles";
 import { useDoc } from "./store";
 
 function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -15,6 +18,80 @@ function Labeled({ label, hint, children }: { label: string; hint?: string; chil
       <label className="text-[11px] font-semibold uppercase tracking-wide text-[var(--faint)]">{label}</label>
       {children}
       {hint && <span className="text-[11px] text-[var(--faint)]">{hint}</span>}
+    </div>
+  );
+}
+
+/** Badge showing the block's role with its resolved color + confidence %. */
+function RoleBadge({ field }: { field: Field }) {
+  const color = field.roleColor ?? "var(--muted)";
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 rounded-full border px-2 h-5 text-[11px] font-semibold"
+      style={{ color, borderColor: color, background: field.roleSoft ?? "transparent" }}
+    >
+      {field.locked && <Lock size={10} />}
+      {field.roleLabel ?? field.role}
+      {field.roleConfidence != null && (
+        <span className="opacity-70">{Math.round(field.roleConfidence * 100)}%</span>
+      )}
+    </span>
+  );
+}
+
+/** Content-role controls: badge, reclassify dropdown, undo / reset / restore. */
+function RoleSection({ field }: { field: Field }) {
+  const { reclassify, resetRole, refresh, roleBusyId } = useDoc();
+  const busy = roleBusyId === field.id;
+
+  return (
+    <div className="flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-[var(--border-hair)] bg-[var(--surface-2)] p-2.5">
+      <div className="flex items-center gap-2">
+        <SectionLabel>Content role</SectionLabel>
+        {busy ? <Loader2 size={13} className="animate-spin text-[var(--faint)]" /> : <RoleBadge field={field} />}
+        {field.roleOverridden && !busy && (
+          <Badge tone="warn" className="ml-auto">Overridden</Badge>
+        )}
+      </div>
+
+      <Select
+        value={field.role ?? "manual_review"}
+        onChange={(v) => void reclassify(field.id, { content_role: v as (typeof CONTENT_ROLES)[number] })}
+      >
+        {CONTENT_ROLES.map((r) => (
+          <option key={r} value={r}>{ROLE_META[r].label}</option>
+        ))}
+      </Select>
+
+      {field.requiresReview && (field.reviewReasons?.length ?? 0) > 0 && (
+        <div className="flex flex-col gap-1 rounded-[var(--radius-card)] border border-[#f0dcae] bg-[#fdf3e2] p-2">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-[#b4791f]">Needs review</div>
+          {field.reviewReasons!.map((r, i) => (
+            <div key={i} className="text-[12px] text-[#8a6316]">• {r}</div>
+          ))}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button variant="subtle" size="sm" disabled={busy} onClick={() => void refresh()}>
+          <Undo2 size={13} /> Undo
+        </Button>
+        {field.roleOverridden && (
+          <Button variant="subtle" size="sm" disabled={busy} onClick={() => void resetRole(field.id)}>
+            <RotateCcw size={13} /> Reset to detected
+            {field.detectedRole ? ` (${ROLE_META[field.detectedRole].label})` : ""}
+          </Button>
+        )}
+        <Button
+          variant="subtle"
+          size="sm"
+          disabled={busy}
+          title="Preserve as artwork — remove from editable fields"
+          onClick={() => void reclassify(field.id, { protected: true, editable: false })}
+        >
+          <ShieldCheck size={13} /> Restore original artwork
+        </Button>
+      </div>
     </div>
   );
 }
@@ -41,6 +118,7 @@ function FieldTab({ field }: { field: Field }) {
           ))}
         </div>
       ) : null}
+      {live && field.role ? <RoleSection field={field} /> : null}
       <label className="flex items-center gap-2 text-[12.5px] font-semibold">
         <Checkbox
           checked={field.exported}
