@@ -3,6 +3,7 @@
 import {
   Eye, SquareDashed, Scissors, Minus, Plus, Maximize2, Scan, Columns2, Square,
   Database, Type as TypeIcon, AlignCenter, Expand, Lock, Combine, Trash2, EyeOff, Settings2,
+  AlertTriangle,
 } from "lucide-react";
 import { IconButton, Select, cn } from "./ui";
 import { FIELDS, CARD, type Field } from "./mock";
@@ -158,6 +159,16 @@ function FieldOverlay({ field, selected, onSelect }: { field: Field; selected: b
       <span className="absolute -top-1.5 -right-1.5 h-4 min-w-4 px-1 rounded-full bg-[var(--danger)] text-white text-[9px] font-bold flex items-center justify-center shadow">
         {field.badge}
       </span>
+      {/* font-readiness marker for a text block whose required font is not satisfied */}
+      {!locked && (field.fontStatus === "missing" || field.fontStatus === "invalid") && (
+        <span
+          className="absolute -bottom-1.5 -left-1.5 h-4 w-4 rounded-full text-white flex items-center justify-center shadow"
+          style={{ background: field.fontStatus === "invalid" ? "#d23b3b" : "#b4791f" }}
+          title={`Font ${field.fontStatus}${(field.fontReasons?.length ?? 0) > 0 ? ` — ${field.fontReasons!.join("; ")}` : ""}`}
+        >
+          <AlertTriangle size={10} />
+        </span>
+      )}
       {selected && !locked && (
         <>
           {["-left-1 -top-1", "-right-1 -top-1", "-left-1 -bottom-1", "-right-1 -bottom-1"].map((p) => (

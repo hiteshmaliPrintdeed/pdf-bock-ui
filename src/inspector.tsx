@@ -1,16 +1,17 @@
 // Right inspector: Field / Clean up / Preview tabs. Field tab reflects the
 // selected block's properties (static).
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import {
   SplitSquareHorizontal, SplitSquareVertical, Copy, Combine, Trash2, Bookmark, Save,
   Upload, Trash, AlignLeft, AlignCenter, AlignRight, AlignJustify, ChevronDown, Wand2, Eye,
-  Undo2, RotateCcw, ShieldCheck, Loader2, Lock,
+  Undo2, RotateCcw, ShieldCheck, Loader2, Lock, CheckCircle2, AlertTriangle,
 } from "lucide-react";
 import { Button, IconButton, Checkbox, Select, Input, SegmentedControl, SectionLabel, Badge, cn } from "./ui";
 import { PRESET_GROUPS, type Field } from "./mock";
 import { CONTENT_ROLES } from "./api";
 import { ROLE_META } from "./roles";
 import { useDoc } from "./store";
+import { FontsTab } from "./fonts";
 
 function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
@@ -93,6 +94,30 @@ function RoleSection({ field }: { field: Field }) {
         </Button>
       </div>
     </div>
+  );
+}
+
+/** Compact font-readiness indicator shown under a text block's Font field. */
+function FontIndicator({ field }: { field: Field }) {
+  const { setInspectorTab } = useDoc();
+  if (field.fontStatus === "satisfied") {
+    return (
+      <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#2b8a3e]">
+        <CheckCircle2 size={12} /> Font ready
+      </span>
+    );
+  }
+  const invalid = field.fontStatus === "invalid";
+  const color = invalid ? "#d23b3b" : "#b4791f";
+  return (
+    <button
+      onClick={() => setInspectorTab("fonts")}
+      title={(field.fontReasons ?? []).join(" · ") || undefined}
+      className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold hover:underline"
+      style={{ color }}
+    >
+      <AlertTriangle size={12} /> {invalid ? "Font invalid" : "Font missing"} — resolve
+    </button>
   );
 }
 
@@ -204,6 +229,7 @@ function FieldTab({ field }: { field: Field }) {
       <div className="grid grid-cols-[1fr_auto] gap-2">
         <Labeled label="Font">
           <Input value={field.font ?? "—"} readOnly style={{ fontFamily: "var(--mono)" }} />
+          {live && field.kind !== "image" && field.fontStatus ? <FontIndicator field={field} /> : null}
         </Labeled>
         <Labeled label="Size">
           {live ? (
@@ -259,11 +285,12 @@ function PlaceholderTab({ icon: Icon, title, text }: { icon: typeof Eye; title: 
 }
 
 export function Inspector({ field }: { field: Field | null }) {
-  const [tab, setTab] = useState<"field" | "cleanup" | "preview">("field");
+  const { inspectorTab: tab, setInspectorTab: setTab, fontsBlocking } = useDoc();
   const tabs = [
     { id: "field", label: "Field" },
     { id: "cleanup", label: "Clean up" },
     { id: "preview", label: "Preview" },
+    { id: "fonts", label: "Fonts" },
   ] as const;
 
   return (
@@ -274,16 +301,21 @@ export function Inspector({ field }: { field: Field | null }) {
             key={t.id}
             onClick={() => setTab(t.id)}
             className={cn(
-              "h-8 px-3 text-[12.5px] font-semibold rounded-[var(--radius-control)] transition-colors",
+              "relative h-8 px-3 text-[12.5px] font-semibold rounded-[var(--radius-control)] transition-colors",
               tab === t.id ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-[var(--muted)] hover:bg-black/5",
             )}
           >
             {t.label}
+            {t.id === "fonts" && fontsBlocking.length > 0 && (
+              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--danger)]" />
+            )}
           </button>
         ))}
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {!field ? (
+        {tab === "fonts" ? (
+          <FontsTab />
+        ) : !field ? (
           <PlaceholderTab icon={Eye} title="Pick a field" text="Select a block on the artwork or in the Fields list to edit its properties." />
         ) : tab === "field" ? (
           <FieldTab field={field} />

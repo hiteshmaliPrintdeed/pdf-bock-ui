@@ -7,15 +7,23 @@ import {
 import {
   uploadDocument, waitForDocument, getDocument, saveBlocks, startExport, waitForExport,
   reclassifyBlock, resetBlock, colorToCss,
+  resolveFonts as apiResolveFonts, assignFont as apiAssignFont, createFont, registerFont,
   type DocumentView, type DetectedBlock, type BlockRolePatch, type ExportBlockedPayload,
+  type FontRequirement,
 } from "./api";
 import { ROLE_META, blockPaint, isLockedRole, isHiddenRole } from "./roles";
 import type { Field } from "./mock";
 
 type DocPhase = "idle" | "uploading" | "processing" | "ready" | "failed";
 type ExportPhase = "idle" | "running" | "ready" | "failed";
+export type InspectorTab = "field" | "cleanup" | "preview" | "fonts";
 
-function blockToField(b: DetectedBlock, page: { width_pt: number; height_pt: number } | undefined, badge: number): Field {
+function blockToField(
+  b: DetectedBlock,
+  page: { width_pt: number; height_pt: number } | undefined,
+  badge: number,
+  fontReq?: FontRequirement,
+): Field {
   const pw = page?.width_pt || 1;
   const ph = page?.height_pt || 1;
   const paint = blockPaint(b);
@@ -57,6 +65,8 @@ function blockToField(b: DetectedBlock, page: { width_pt: number; height_pt: num
     locked: isLockedRole(b.content_role) || b.protected,
     hiddenRole: isHiddenRole(b.content_role),
     cleanup: b.cleanup,
+    fontStatus: fontReq?.status,
+    fontReasons: fontReq?.reasons,
   };
 }
 
@@ -86,6 +96,17 @@ export interface DocStore {
   doExport: () => Promise<void>;
   compareOpen: boolean;
   setCompareOpen: (v: boolean) => void;
+  // ── fonts ──
+  fontRequirements: FontRequirement[];
+  fontsReady: boolean;
+  fontsBlocking: FontRequirement[];
+  fontBusy: string | null;
+  resolveFonts: () => Promise<void>;
+  assignFont: (reqKey: string, fontId: string) => Promise<void>;
+  uploadFont: (file: File, reqKey?: string) => Promise<void>;
+  // ── inspector tab (lifted so the banner / block chips can jump to Fonts) ──
+  inspectorTab: InspectorTab;
+  setInspectorTab: (t: InspectorTab) => void;
 }
 
 const Ctx = createContext<DocStore | null>(null);
@@ -102,6 +123,8 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const [exportBlocked, setExportBlocked] = useState<ExportBlockedPayload | null>(null);
   const [roleBusyId, setRoleBusyId] = useState<string | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [fontBusy, setFontBusy] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("field");
 
   const upload = useCallback(async (file: File) => {
     setError(null);
@@ -220,9 +243,67 @@ export function DocProvider({ children }: { children: ReactNode }) {
     }
   }, [doc]);
 
+  // Re-run font resolution against the current library; swap in the updated doc.
+  const resolveFonts = useCallback(async () => {
+    if (!doc) return;
+    setFontBusy("resolve");
+    try {
+      const updated = await apiResolveFonts(doc.id);
+      setDoc(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setFontBusy(null);
+    }
+  }, [doc]);
+
+  // Staff override: bind a library/uploaded font to a requirement.
+  const assignFont = useCallback(async (reqKey: string, fontId: string) => {
+    if (!doc) return;
+    setFontBusy(reqKey);
+    try {
+      const updated = await apiAssignFont(doc.id, reqKey, fontId);
+      setDoc(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setFontBusy(null);
+    }
+  }, [doc]);
+
+  // Upload a full font via the presigned S3 flow, then auto-resolve requirements.
+  const uploadFont = useCallback(async (file: File, reqKey?: string) => {
+    if (!doc) return;
+    setFontBusy(reqKey ?? "upload");
+    try {
+      const created = await createFont(file.name);
+      const put = await fetch(created.upload.url, { method: "PUT", body: file });
+      if (!put.ok) throw new Error(`font upload PUT -> ${put.status}`);
+      await registerFont(created.font_id);
+      const updated = await apiResolveFonts(doc.id);
+      setDoc(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setFontBusy(null);
+    }
+  }, [doc]);
+
+  const fontRequirements = useMemo(() => doc?.font_requirements ?? [], [doc]);
+  const fontsReady = useMemo(() => (doc ? (doc.fonts_ready ?? true) : true), [doc]);
+  const fontsBlocking = useMemo(
+    () => fontRequirements.filter((r) => r.status !== "satisfied"),
+    [fontRequirements],
+  );
+
   const allFields = useMemo(() => {
     if (!doc) return [];
-    return doc.blocks.map((b, i) => blockToField(b, doc.pages[b.page], i + 1));
+    // Map each block id to the requirement that owns it, for per-block font status.
+    const reqByBlock = new Map<string, FontRequirement>();
+    for (const req of doc.font_requirements ?? []) {
+      for (const bid of req.block_ids) reqByBlock.set(bid, req);
+    }
+    return doc.blocks.map((b, i) => blockToField(b, doc.pages[b.page], i + 1, reqByBlock.get(b.id)));
   }, [doc]);
 
   const fields = useMemo(() => allFields.filter((f) => f.page === page), [allFields, page]);
@@ -239,6 +320,9 @@ export function DocProvider({ children }: { children: ReactNode }) {
     reclassify, resetRole, refresh, roleBusyId, save, saving,
     exportPhase, exportUrl, exportBlocked, clearExportBlocked, doExport,
     compareOpen, setCompareOpen,
+    fontRequirements, fontsReady, fontsBlocking, fontBusy,
+    resolveFonts, assignFont, uploadFont,
+    inspectorTab, setInspectorTab,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

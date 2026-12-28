@@ -107,6 +107,31 @@ export interface PageBox {
   height_pt: number;
 }
 
+/**
+ * A font the server must supply in full for every editable text block that uses
+ * it. Grouped by a normalized identity (`key`, an opaque `family__style` slug —
+ * pass it verbatim to the assign endpoint). Added with the font-upload feature;
+ * absent on an older backend / in mock mode, so callers treat it as optional.
+ */
+export interface FontRequirement {
+  key: string;
+  display_name: string;
+  block_ids: string[];
+  required_chars: string;
+  status: "satisfied" | "missing" | "invalid";
+  source: "embedded_full" | "library" | "uploaded" | "none";
+  font_id?: string | null;
+  reasons: string[];
+}
+
+/** One row of the stored-font library validation report (`GET /fonts/validate`). */
+export interface FontValidation {
+  id: string;
+  family: string;
+  valid: boolean;
+  reasons: string[];
+}
+
 export interface DocumentView {
   id: string;
   filename: string;
@@ -118,6 +143,10 @@ export interface DocumentView {
   warnings: string[];
   error?: string | null;
   preview_urls: PreviewUrl[];
+  // ── font requirements (added with the font-upload feature; optional so an
+  //    older backend response and the static mock both stay valid) ──
+  font_requirements?: FontRequirement[];
+  fonts_ready?: boolean;
 }
 
 export interface FontAsset {
@@ -128,6 +157,10 @@ export interface FontAsset {
   source: string;
   glyph_count: number;
   units_per_em: number;
+  // ── stored-font validation (optional; filled by register / validate) ──
+  valid?: boolean;
+  validation_reasons?: string[];
+  validated_at?: string | null;
 }
 
 export interface ExportJob {
@@ -270,7 +303,9 @@ export type ExportResult =
 export async function startExport(id: string): Promise<ExportResult> {
   const r = await fetch(API_BASE + `/documents/${id}/export`, { method: "POST" });
   if (r.status === 409) {
-    const blocked = (await r.json()) as ExportBlockedPayload;
+    // FastAPI nests the payload under `detail`; tolerate a flat body too.
+    const body = (await r.json()) as { detail?: ExportBlockedPayload } & Partial<ExportBlockedPayload>;
+    const blocked = (body.detail ?? (body as ExportBlockedPayload));
     return { ok: false, blocked };
   }
   if (!r.ok) throw new Error(`POST /documents/${id}/export -> ${r.status}`);
@@ -303,9 +338,49 @@ interface CreateFontResp {
   upload: { method: string; url: string };
 }
 
+/** Reserve a library slot + presigned S3 PUT for a font filename. */
+export function createFont(filename: string): Promise<CreateFontResp> {
+  return jpost<CreateFontResp>("/fonts", { filename });
+}
+
+/** Finalize an uploaded font: server validates + stores it, returns the asset. */
+export function registerFont(fontId: string): Promise<FontAsset> {
+  return jpost<FontAsset>(`/fonts/${fontId}/registered`);
+}
+
+/** Convenience: full presigned upload (create -> PUT bytes -> register). */
 export async function uploadFont(file: File): Promise<FontAsset> {
-  const created = await jpost<CreateFontResp>("/fonts", { filename: file.name });
+  const created = await createFont(file.name);
   const put = await fetch(created.upload.url, { method: "PUT", body: file });
   if (!put.ok) throw new Error(`font upload PUT -> ${put.status}`);
-  return jpost<FontAsset>(`/fonts/${created.font_id}/registered`);
+  return registerFont(created.font_id);
+}
+
+/* ── document font requirements ────────────────────────────────────────── */
+/** Current font requirements + readiness for a document. */
+export function getDocumentFonts(
+  docId: string,
+): Promise<{ font_requirements: FontRequirement[]; fonts_ready: boolean }> {
+  return jget(`/documents/${docId}/fonts`);
+}
+
+/** Re-run font resolution against the current library. Returns the updated document. */
+export function resolveFonts(docId: string): Promise<DocumentView> {
+  return jpost<DocumentView>(`/documents/${docId}/fonts/resolve`);
+}
+
+/**
+ * Staff override: bind a library/uploaded font to a requirement. `reqKey` is the
+ * opaque FontRequirement.key — passed verbatim (URL-encoded) in the path.
+ * Returns the updated document.
+ */
+export function assignFont(docId: string, reqKey: string, fontId: string): Promise<DocumentView> {
+  return jpost<DocumentView>(`/documents/${docId}/fonts/${encodeURIComponent(reqKey)}/assign`, {
+    font_id: fontId,
+  });
+}
+
+/** Validate every stored library font in S3 (integrity + coverage). */
+export function validateLibrary(): Promise<FontValidation[]> {
+  return jget<FontValidation[]>("/fonts/validate");
 }

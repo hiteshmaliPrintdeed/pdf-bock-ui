@@ -51,6 +51,9 @@ export interface Field {
   /** hidden from the default editable-fields list */
   hiddenRole?: boolean;
   cleanup?: string | null;
+  // ── font readiness for this block (live mode only; from font_requirements) ──
+  fontStatus?: "satisfied" | "missing" | "invalid";
+  fontReasons?: string[];
 }
 
 export const FIELDS: Field[] = [

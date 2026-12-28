@@ -73,7 +73,7 @@ function FieldRow({ field, selected, onSelect }: { field: Field; selected: boole
 
 /** Banner surfaced when the last export returned HTTP 409 (blocks need review). */
 function ExportBlockedBanner({ onSelect }: { onSelect: (id: string) => void }) {
-  const { exportBlocked, clearExportBlocked } = useDoc();
+  const { exportBlocked, clearExportBlocked, fontsBlocking, setInspectorTab } = useDoc();
   if (!exportBlocked) return null;
   return (
     <div className="m-3 mb-0 flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-[#f3c6c3] bg-[#fdeceb] p-2.5">
@@ -96,6 +96,24 @@ function ExportBlockedBanner({ onSelect }: { onSelect: (id: string) => void }) {
           </button>
         ))}
       </div>
+      {fontsBlocking.length > 0 && (
+        <div className="flex flex-col gap-1.5 border-t border-[#f3c6c3] pt-1.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--danger)]">
+            <Type size={12} /> Missing fonts
+          </div>
+          {fontsBlocking.map((r) => (
+            <div key={r.key} className="rounded-[var(--radius-control)] border border-[#f3c6c3] bg-white px-2 py-1.5">
+              <div className="text-[12px] font-semibold" style={{ fontFamily: "var(--mono)" }}>{r.display_name}</div>
+              {r.reasons.map((reason, i) => (
+                <div key={i} className="text-[11.5px] text-[var(--muted)] leading-snug">• {reason}</div>
+              ))}
+            </div>
+          ))}
+          <Button variant="default" size="sm" className="self-start" onClick={() => setInspectorTab("fonts")}>
+            <Type size={13} /> Review fonts
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
