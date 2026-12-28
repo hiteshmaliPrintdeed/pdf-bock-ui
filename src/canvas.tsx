@@ -95,9 +95,16 @@ function CardArtwork() {
 }
 
 function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: number; pageH: number }) {
-  const { applyFieldEdit, setInspectorTab, safeMarginIn } = useDoc();
+  const { applyFieldEdit, safeMarginIn, fontLibrary, fontRequirements } = useDoc();
   const size = field.size ?? 15;
   const align = field.align ?? "left";
+  const current = field.font ?? "";
+  // Fonts the user can switch this block to: its current font, the fonts already in this
+  // document, and the stored font library (deduped, current first).
+  const fontOptions = Array.from(new Set(
+    [current, ...fontRequirements.map((r) => r.display_name), ...fontLibrary.map((f) => f.postscript_name)]
+      .filter((n): n is string => !!n),
+  ));
   const cycleAlign = () => {
     const order = ["left", "center", "right", "justify"] as const;
     const next = order[(order.indexOf(align as (typeof order)[number]) + 1) % order.length];
@@ -110,13 +117,17 @@ function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: nu
   };
   return (
     <div className="absolute -top-11 left-1/2 -translate-x-1/2 z-20 flex items-center gap-0.5 h-9 px-1.5 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-float)] whitespace-nowrap">
-      <button
-        onClick={() => setInspectorTab("fonts")}
-        title="Open Fonts"
-        className="h-7 px-2 text-[12px] font-semibold rounded-[1px] hover:bg-black/5 flex items-center gap-1 max-w-[220px] truncate"
-      >
-        <TypeIcon size={13} /> {field.font ?? "—"}
-      </button>
+      <div className="flex items-center gap-1 pl-1" title="Font">
+        <TypeIcon size={13} className="text-[var(--muted)] shrink-0" />
+        <Select
+          value={current}
+          onChange={(v) => applyFieldEdit(field.id, { font: v })}
+          className="w-[180px]"
+        >
+          {current === "" ? <option value="">—</option> : null}
+          {fontOptions.map((f) => <option key={f} value={f}>{f}</option>)}
+        </Select>
+      </div>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
       <IconButton title="Decrease size" className="h-6 w-6" onClick={() => bump(-0.5)}><Minus size={14} /></IconButton>
       <span className="text-[12px] font-semibold tabular-nums px-1">{size.toFixed(1)}</span>

@@ -7,9 +7,9 @@ import {
 import {
   uploadDocument, waitForDocument, getDocument, saveBlocks, startExport, waitForExport,
   reclassifyBlock, resetBlock, colorToCss,
-  resolveFonts as apiResolveFonts, assignFont as apiAssignFont, createFont, registerFont,
+  resolveFonts as apiResolveFonts, assignFont as apiAssignFont, createFont, registerFont, listFonts,
   type DocumentView, type DetectedBlock, type BlockRolePatch, type ExportBlockedPayload,
-  type FontRequirement, type PreviewVariant,
+  type FontRequirement, type FontAsset, type PreviewVariant,
 } from "./api";
 import { ROLE_META, blockPaint, isLockedRole, isHiddenRole } from "./roles";
 import type { Field } from "./mock";
@@ -103,6 +103,7 @@ export interface DocStore {
   setCompareOpen: (v: boolean) => void;
   // ── fonts ──
   fontRequirements: FontRequirement[];
+  fontLibrary: FontAsset[];
   fontsReady: boolean;
   fontsBlocking: FontRequirement[];
   fontBusy: string | null;
@@ -149,6 +150,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const [roleBusyId, setRoleBusyId] = useState<string | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
   const [fontBusy, setFontBusy] = useState<string | null>(null);
+  const [fontLibrary, setFontLibrary] = useState<FontAsset[]>([]);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("field");
   // ── canvas view state ──
   const [zoom, setZoom] = useState(1);
@@ -170,6 +172,12 @@ export function DocProvider({ children }: { children: ReactNode }) {
   useEffect(() => { docRef.current = doc; }, [doc]);
   useEffect(() => { historyRef.current = history; }, [history]);
   useEffect(() => { futureRef.current = future; }, [future]);
+  // Load the stored font library once so the block toolbar's font picker has options to choose from.
+  useEffect(() => {
+    let alive = true;
+    listFonts().then((fs) => alive && setFontLibrary(fs)).catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   const upload = useCallback(async (file: File) => {
     setError(null);
@@ -445,7 +453,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
     reclassify, resetRole, refresh, roleBusyId, save, saving,
     exportPhase, exportUrl, exportBlocked, clearExportBlocked, doExport,
     compareOpen, setCompareOpen,
-    fontRequirements, fontsReady, fontsBlocking, fontBusy,
+    fontRequirements, fontLibrary, fontsReady, fontsBlocking, fontBusy,
     resolveFonts, assignFont, uploadFont,
     inspectorTab, setInspectorTab,
     commitGeometry, applyFieldEdit, undo, redo,
