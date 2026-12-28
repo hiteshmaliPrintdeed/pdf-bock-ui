@@ -1,17 +1,18 @@
 // Right inspector: Field / Clean up / Preview tabs. Field tab reflects the
 // selected block's properties (static).
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   SplitSquareHorizontal, SplitSquareVertical, Copy, Combine, Trash2, Bookmark, Save,
-  Upload, Trash, AlignLeft, AlignCenter, AlignRight, AlignJustify, ChevronDown, Wand2, Eye,
+  Upload, Trash, AlignLeft, AlignCenter, AlignRight, AlignJustify, ChevronDown, ChevronRight, Wand2, Eye,
   Undo2, RotateCcw, ShieldCheck, Loader2, Lock, CheckCircle2, AlertTriangle,
 } from "lucide-react";
 import { Button, IconButton, Checkbox, Select, Input, SegmentedControl, SectionLabel, Badge, cn } from "./ui";
 import { PRESET_GROUPS, type Field } from "./mock";
-import { CONTENT_ROLES } from "./api";
+import { CONTENT_ROLES, type Rect } from "./api";
 import { ROLE_META } from "./roles";
 import { useDoc } from "./store";
 import { FontsTab } from "./fonts";
+import { clampRect, placeRect, ptToIn, inToPt, type PlaceMode } from "./geometry";
 
 function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
@@ -121,12 +122,57 @@ function FontIndicator({ field }: { field: Field }) {
   );
 }
 
+/** Collapsible numeric X / Y / W / H panel (inches), bound to the block rect in points. */
+function SizePositionPanel({ field, pageW, pageH, onApply }: { field: Field; pageW: number; pageH: number; onApply: (r: Rect) => void }) {
+  const [open, setOpen] = useState(false);
+  const r = field.rectPt;
+  const commit = (axis: "x" | "y" | "w" | "h", inches: number) => {
+    if (!r || Number.isNaN(inches)) return;
+    const next: Rect = { ...r, [axis]: inToPt(inches) };
+    onApply(clampRect(next, pageW, pageH));
+  };
+  const cell = (label: string, axis: "x" | "y" | "w" | "h") => (
+    <label className="flex flex-col gap-1">
+      <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">{label} (in)</span>
+      <Input
+        type="number"
+        step="0.01"
+        defaultValue={r ? ptToIn(r[axis]).toFixed(2) : ""}
+        key={`${axis}-${r ? r[axis].toFixed(3) : "x"}`}
+        disabled={!r}
+        onBlur={(e) => commit(axis, Number(e.target.value))}
+        onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+        className="text-right"
+      />
+    </label>
+  );
+  return (
+    <div className="border-t border-[var(--border-hair)]">
+      <button onClick={() => setOpen((v) => !v)} className="flex items-center gap-2 h-9 px-1 w-full text-[var(--muted)]">
+        {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />} <span className="font-semibold">Size and position</span>
+      </button>
+      {open && (
+        <div className="grid grid-cols-2 gap-2 pb-2">
+          {cell("X", "x")}{cell("Y", "y")}{cell("W", "w")}{cell("H", "h")}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FieldTab({ field }: { field: Field }) {
-  const { doc, updateField } = useDoc();
+  const { doc, updateField, applyFieldEdit, safeMarginIn, save } = useDoc();
   const live = !!doc;
   const whenLong = (field as Field & { fitting?: "asis" | "cutoff" | "shrink" }).fitting ?? "asis";
   const align = field.align ?? "left";
   const lowConf = field.confidence != null && field.confidence < 0.7;
+  const pageBox = doc?.pages[field.page ?? 0];
+  const pageW = pageBox?.width_pt || 0;
+  const pageH = pageBox?.height_pt || 0;
+  const place = (mode: PlaceMode) => {
+    if (!field.rectPt || !pageW || !pageH) return;
+    applyFieldEdit(field.id, { rect: placeRect(field.rectPt, pageW, pageH, safeMarginIn, mode) });
+  };
 
   return (
     <div className="flex flex-col gap-4 p-3">
@@ -217,7 +263,7 @@ function FieldTab({ field }: { field: Field }) {
       <Labeled label="When long">
         <SegmentedControl
           value={whenLong}
-          onChange={(v) => live && updateField(field.id, { fitting: v })}
+          onChange={(v) => live && applyFieldEdit(field.id, { fitting: v })}
           options={[
             { value: "asis", label: "As is", title: "Keep font size" },
             { value: "cutoff", label: "Cut off", title: "Hide overflow" },
@@ -238,6 +284,7 @@ function FieldTab({ field }: { field: Field }) {
               type="number"
               className="w-24 text-right"
               onChange={(e) => updateField(field.id, { size: e.target.value === "" ? null : Number(e.target.value) })}
+              onBlur={() => void save()}
             />
           ) : (
             <Input defaultValue="15.0001" type="number" className="w-24 text-right" />
@@ -248,7 +295,7 @@ function FieldTab({ field }: { field: Field }) {
       <Labeled label="Align">
         <SegmentedControl
           value={align}
-          onChange={(v) => live && updateField(field.id, { align: v })}
+          onChange={(v) => live && applyFieldEdit(field.id, { align: v })}
           options={[
             { value: "left", label: <AlignLeft size={15} />, title: "Align left" },
             { value: "center", label: <AlignCenter size={15} />, title: "Align center" },
@@ -260,16 +307,20 @@ function FieldTab({ field }: { field: Field }) {
 
       <Labeled label="Place">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button variant="subtle" size="sm">Fill safe area</Button>
-          <Button variant="subtle" size="sm">To safe left</Button>
-          <Button variant="subtle" size="sm">To safe right</Button>
-          <Button variant="subtle" size="sm">Full safe width</Button>
+          <Button variant="subtle" size="sm" disabled={!live || !field.rectPt} onClick={() => place("fill")}>Fill safe area</Button>
+          <Button variant="subtle" size="sm" disabled={!live || !field.rectPt} onClick={() => place("left")}>To safe left</Button>
+          <Button variant="subtle" size="sm" disabled={!live || !field.rectPt} onClick={() => place("right")}>To safe right</Button>
+          <Button variant="subtle" size="sm" disabled={!live || !field.rectPt} onClick={() => place("fullWidth")}>Full safe width</Button>
         </div>
       </Labeled>
 
-      <button className="flex items-center gap-2 h-9 px-1 border-t border-[var(--border-hair)] text-[var(--muted)]">
-        <ChevronDown size={16} /> <span className="font-semibold">Size and position</span>
-      </button>
+      {live ? (
+        <SizePositionPanel field={field} pageW={pageW} pageH={pageH} onApply={(r) => applyFieldEdit(field.id, { rect: r })} />
+      ) : (
+        <button className="flex items-center gap-2 h-9 px-1 border-t border-[var(--border-hair)] text-[var(--muted)]">
+          <ChevronDown size={16} /> <span className="font-semibold">Size and position</span>
+        </button>
+      )}
     </div>
   );
 }

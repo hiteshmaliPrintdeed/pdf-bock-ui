@@ -194,7 +194,7 @@ export function App() {
         </div>
         {/* center */}
         <div className="flex-1 min-w-0 flex flex-col bg-[var(--bg-app)]">
-          <CanvasStage selectedId={selectedId} onSelect={setSelectedId} />
+          <CanvasStage />
           <CanvasFooter />
         </div>
         {/* right */}

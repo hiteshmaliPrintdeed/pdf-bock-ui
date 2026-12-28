@@ -1,41 +1,78 @@
-// Center canvas: toolbar, artwork stage (live preview or mock), field overlays,
-// floating field toolbar, page tabs + legend.
+// Center canvas: toolbar, artwork stage (live preview or mock), editable field
+// overlays (drag to move, handles to resize), floating field toolbar, safe-area
+// guide, page tabs + legend. Geometry edits go through the store (updateField
+// during a gesture, commitGeometry on release) and are validated with clampRect.
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPointerEvent } from "react";
 import {
   Eye, SquareDashed, Scissors, Minus, Plus, Maximize2, Scan, Columns2, Square,
-  Database, Type as TypeIcon, AlignCenter, Expand, Lock, Combine, Trash2, EyeOff, Settings2,
-  AlertTriangle,
+  Database, Type as TypeIcon, AlignCenter, Expand, Lock, Combine, Trash2, Settings2,
+  AlertTriangle, Undo2, Redo2,
 } from "lucide-react";
 import { IconButton, Select, cn } from "./ui";
 import { FIELDS, CARD, type Field } from "./mock";
 import { ROLE_LEGEND } from "./roles";
 import { useDoc } from "./store";
+import { API_BASE, type PreviewVariant, type Rect, type DetectedBlock } from "./api";
+import { clampRect, safeRect, placeRect, PT_PER_IN, MIN_DIM_PT } from "./geometry";
+
+const ZOOM_MIN = 0.25;
+const ZOOM_MAX = 4;
+const SAFE_OPTIONS: { value: string; label: string; margin: number | null }[] = [
+  { value: "off", label: "Safe: Off", margin: null },
+  { value: "0.125", label: 'Safe: 0.125"', margin: 0.125 },
+  { value: "0.25", label: 'Safe: 0.25"', margin: 0.25 },
+  { value: "0.375", label: 'Safe: 0.375"', margin: 0.375 },
+];
 
 function CanvasToolbar() {
+  const {
+    zoom, setZoom, showOverlays, setShowOverlays, previewVariant, setPreviewVariant,
+    safeMarginIn, setSafeMarginIn, pageView, setPageView, undo, redo, canUndo, canRedo, doc,
+  } = useDoc();
+  const live = !!doc;
+  const safeValue = safeMarginIn == null ? "off" : String(safeMarginIn);
+
   return (
     <div className="flex items-center gap-1 h-9 px-2 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-card)]">
       <button className="flex items-center gap-1.5 h-7 px-2 rounded-[var(--radius-control)] text-[var(--muted)] hover:bg-black/5">
         <Settings2 size={15} /> <span className="font-semibold">Display</span>
       </button>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
-      <IconButton title="Toggle block overlays" active><Eye size={16} /></IconButton>
-      <IconButton title="Toggle PDF trim & bleed boxes"><SquareDashed size={16} /></IconButton>
-      <IconButton title="Toggle source cleanup preview"><Scissors size={16} /></IconButton>
+      <IconButton title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={undo}><Undo2 size={16} /></IconButton>
+      <IconButton title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={redo}><Redo2 size={16} /></IconButton>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
-      <Select value="preset:0.125" className="w-28">
-        <option value="off">Safe: Off</option>
-        <option value="preset:0.125">Safe: 0.125&quot;</option>
-        <option value="preset:0.25">Safe: 0.25&quot;</option>
-        <option value="preset:0.375">Safe: 0.375&quot;</option>
-        <option value="custom">Custom…</option>
+      <IconButton title="Toggle block overlays" active={showOverlays} onClick={() => setShowOverlays(!showOverlays)}><Eye size={16} /></IconButton>
+      <IconButton
+        title="Cleaned-artwork preview"
+        active={previewVariant === "cleaned"}
+        disabled={!live}
+        onClick={() => setPreviewVariant(previewVariant === "cleaned" ? "original" : "cleaned")}
+      ><Scissors size={16} /></IconButton>
+      <IconButton
+        title="Personalized preview"
+        active={previewVariant === "personalized"}
+        disabled={!live}
+        onClick={() => setPreviewVariant(previewVariant === "personalized" ? "original" : "personalized")}
+      ><SquareDashed size={16} /></IconButton>
+      <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
+      <Select
+        value={safeValue}
+        className="w-28"
+        onChange={(v) => setSafeMarginIn(SAFE_OPTIONS.find((o) => o.value === v)?.margin ?? null)}
+      >
+        {SAFE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </Select>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
-      <IconButton title="Zoom out"><Minus size={16} /></IconButton>
-      <button className="h-7 px-2 rounded-[var(--radius-control)] text-[12px] font-semibold text-[var(--muted)] hover:bg-black/5">Fit</button>
-      <IconButton title="Zoom in"><Plus size={16} /></IconButton>
-      <IconButton title="Fit page to viewport"><Maximize2 size={16} /></IconButton>
+      <IconButton title="Zoom out" onClick={() => setZoom(Math.max(ZOOM_MIN, Math.round((zoom - 0.25) * 100) / 100))}><Minus size={16} /></IconButton>
+      <button
+        onClick={() => setZoom(1)}
+        className="h-7 px-2 rounded-[var(--radius-control)] text-[12px] font-semibold text-[var(--muted)] hover:bg-black/5 tabular-nums"
+      >{Math.round(zoom * 100)}%</button>
+      <IconButton title="Zoom in" onClick={() => setZoom(Math.min(ZOOM_MAX, Math.round((zoom + 0.25) * 100) / 100))}><Plus size={16} /></IconButton>
+      <IconButton title="Fit page" onClick={() => setZoom(1)}><Maximize2 size={16} /></IconButton>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
-      <IconButton title="Single page view" active><Square size={15} /></IconButton>
-      <IconButton title="Side-by-side page view"><Columns2 size={16} /></IconButton>
+      <IconButton title="Single page view" active={pageView === "single"} onClick={() => setPageView("single")}><Square size={15} /></IconButton>
+      <IconButton title="Side-by-side page view" active={pageView === "split"} onClick={() => setPageView("split")}><Columns2 size={16} /></IconButton>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
       <button className="flex items-center gap-1.5 h-7 px-2 rounded-[var(--radius-control)] text-[var(--muted)] hover:bg-black/5">
         <Database size={15} /> <span className="font-semibold">Data preview</span>
@@ -44,32 +81,16 @@ function CanvasToolbar() {
   );
 }
 
-/* Static mock of the Acura business-card artwork. */
+/* Static mock of the Acura business-card artwork (shown only in no-document demo mode). */
 function CardArtwork() {
   return (
     <div className="absolute inset-0 overflow-hidden">
-      {/* faint waving-flag background */}
-      <div
-        className="absolute inset-0"
-        style={{
-          background:
-            "linear-gradient(105deg,#e9eef7 0%,#f4f6fb 38%,#fbf2f2 70%,#f7eaea 100%)",
-        }}
-      />
-      <div className="absolute left-0 top-0 h-[55%] w-[46%] opacity-20"
-        style={{ background: "repeating-linear-gradient(#c62b2b 0 10px,#fff 10px 20px)" }} />
+      <div className="absolute inset-0" style={{ background: "linear-gradient(105deg,#e9eef7 0%,#f4f6fb 38%,#fbf2f2 70%,#f7eaea 100%)" }} />
+      <div className="absolute left-0 top-0 h-[55%] w-[46%] opacity-20" style={{ background: "repeating-linear-gradient(#c62b2b 0 10px,#fff 10px 20px)" }} />
       <div className="absolute left-0 top-0 h-[30%] w-[26%] bg-[#1b3b8b] opacity-25" />
-      {/* content */}
-      <div className="absolute left-[35%] top-[14%] right-[11%] text-[#b01f24] font-extrabold tracking-tight leading-none"
-        style={{ fontSize: "clamp(14px,2.4vw,30px)" }}>
-        FIRST CLASS MOTORS
-      </div>
-      <div className="absolute left-[35%] top-[25%] right-[11%] text-[#b01f24] font-semibold" style={{ fontSize: "clamp(8px,1.1vw,13px)" }}>
-        100 Main Street • Columbia, KY 42728
-      </div>
-      <div className="absolute left-[30%] top-[40%] text-[#333] font-black tracking-widest" style={{ fontSize: "clamp(12px,1.8vw,22px)" }}>
-        ACURA
-      </div>
+      <div className="absolute left-[35%] top-[14%] right-[11%] text-[#b01f24] font-extrabold tracking-tight leading-none" style={{ fontSize: "clamp(14px,2.4vw,30px)" }}>FIRST CLASS MOTORS</div>
+      <div className="absolute left-[35%] top-[25%] right-[11%] text-[#b01f24] font-semibold" style={{ fontSize: "clamp(8px,1.1vw,13px)" }}>100 Main Street • Columbia, KY 42728</div>
+      <div className="absolute left-[30%] top-[40%] text-[#333] font-black tracking-widest" style={{ fontSize: "clamp(12px,1.8vw,22px)" }}>ACURA</div>
       <div className="absolute left-[63%] top-[50%] text-[#2a2a2a] font-bold" style={{ fontSize: "clamp(9px,1.3vw,16px)" }}>Name Here</div>
       <div className="absolute left-[63%] top-[59%] text-[#555] italic" style={{ fontSize: "clamp(8px,1vw,12px)" }}>Title Here</div>
       <div className="absolute left-[7%] top-[64%] text-[#2a2a2a] font-semibold" style={{ fontSize: "clamp(8px,1vw,12px)" }}>P: 123 456 7890</div>
@@ -81,24 +102,39 @@ function CardArtwork() {
   );
 }
 
-function FloatingFieldToolbar({ field }: { field: Field }) {
+function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: number; pageH: number }) {
+  const { applyFieldEdit, setInspectorTab, safeMarginIn } = useDoc();
+  const size = field.size ?? 15;
+  const align = field.align ?? "left";
+  const cycleAlign = () => {
+    const order = ["left", "center", "right", "justify"] as const;
+    const next = order[(order.indexOf(align as (typeof order)[number]) + 1) % order.length];
+    applyFieldEdit(field.id, { align: next });
+  };
+  const bump = (delta: number) => applyFieldEdit(field.id, { size: Math.max(1, Math.round((size + delta) * 10) / 10) });
+  const expandToSafe = () => {
+    if (!field.rectPt) return;
+    applyFieldEdit(field.id, { rect: placeRect(field.rectPt, pageW, pageH, safeMarginIn, "fill") });
+  };
   return (
     <div className="absolute -top-11 left-1/2 -translate-x-1/2 z-20 flex items-center gap-0.5 h-9 px-1.5 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-float)] whitespace-nowrap">
-      <button className="h-7 px-2 text-[12px] font-semibold rounded-[1px] hover:bg-black/5 flex items-center gap-1 max-w-[220px] truncate">
-        <TypeIcon size={13} /> {field.font ?? "HelveticaLTStd-BoldCond"}
+      <button
+        onClick={() => setInspectorTab("fonts")}
+        title="Open Fonts"
+        className="h-7 px-2 text-[12px] font-semibold rounded-[1px] hover:bg-black/5 flex items-center gap-1 max-w-[220px] truncate"
+      >
+        <TypeIcon size={13} /> {field.font ?? "—"}
       </button>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
-      <IconButton title="Decrease size" className="h-6 w-6"><Minus size={14} /></IconButton>
-      <span className="text-[12px] font-semibold tabular-nums px-1">{field.size != null ? field.size.toFixed(1) : "15"}</span>
-      <IconButton title="Increase size" className="h-6 w-6"><Plus size={14} /></IconButton>
+      <IconButton title="Decrease size" className="h-6 w-6" onClick={() => bump(-0.5)}><Minus size={14} /></IconButton>
+      <span className="text-[12px] font-semibold tabular-nums px-1">{size.toFixed(1)}</span>
+      <IconButton title="Increase size" className="h-6 w-6" onClick={() => bump(0.5)}><Plus size={14} /></IconButton>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
-      <IconButton title="Cycle alignment" className="h-6 w-6"><AlignCenter size={15} /></IconButton>
-      <IconButton title="Expand to safe zone" className="h-6 w-6"><Expand size={15} /></IconButton>
-      <IconButton title="Lock position" className="h-6 w-6"><Lock size={14} /></IconButton>
-      <IconButton title="Convert to virtual block" className="h-6 w-6"><Combine size={15} /></IconButton>
-      <IconButton title="Delete block" className="h-6 w-6"><Trash2 size={14} /></IconButton>
-      <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
-      <IconButton title="Hide toolbar" className="h-6 w-6"><EyeOff size={14} /></IconButton>
+      <IconButton title={`Align: ${align} (click to cycle)`} className="h-6 w-6" onClick={cycleAlign}><AlignCenter size={15} /></IconButton>
+      <IconButton title="Expand to safe area" className="h-6 w-6" onClick={expandToSafe}><Expand size={15} /></IconButton>
+      <IconButton title="Lock position (coming soon)" className="h-6 w-6" disabled><Lock size={14} /></IconButton>
+      <IconButton title="Convert to virtual block (coming soon)" className="h-6 w-6" disabled><Combine size={15} /></IconButton>
+      <IconButton title="Delete block (coming soon)" className="h-6 w-6" disabled><Trash2 size={14} /></IconButton>
     </div>
   );
 }
@@ -116,22 +152,161 @@ function RoleLegend() {
   );
 }
 
-function FieldOverlay({ field, selected, onSelect }: { field: Field; selected: boolean; onSelect: () => void }) {
-  // Role color (live mode) with a backward-compatible accent fallback (mock mode).
+/** Field default text rendered inside the overlay, honoring size / align / fitting (the "When long" preview). */
+function OverlayText({ field, scale }: { field: Field; scale: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [shrink, setShrink] = useState(1);
+  const fitting = field.fitting ?? "asis";
+  const fontPx = Math.max(4, (field.size ?? 12) * scale);
+  const align = field.align ?? "left";
+
+  useLayoutEffect(() => {
+    if (fitting !== "shrink") { setShrink(1); return; }
+    const el = ref.current;
+    if (!el) return;
+    const avail = el.clientWidth;
+    const needed = el.scrollWidth;
+    setShrink(needed > avail && needed > 0 ? Math.max(0.2, avail / needed) : 1);
+  }, [fitting, field.value, fontPx, align]);
+
+  const origin = align === "right" ? "right center" : align === "center" ? "center" : "left center";
+  return (
+    <div
+      className="absolute inset-0 flex items-center px-0.5 pointer-events-none"
+      style={{ justifyContent: align === "center" ? "center" : align === "right" ? "flex-end" : "flex-start",
+               overflow: fitting === "asis" ? "visible" : "hidden" }}
+    >
+      <div
+        ref={ref}
+        className="whitespace-nowrap leading-tight"
+        style={{
+          fontSize: `${fontPx}px`,
+          color: field.color ?? "#1f2937",
+          textAlign: align,
+          transform: shrink !== 1 ? `scaleX(${shrink})` : undefined,
+          transformOrigin: origin,
+          maxWidth: fitting === "asis" ? "none" : "100%",
+        }}
+      >
+        {field.value || field.name}
+      </div>
+    </div>
+  );
+}
+
+const HANDLES: { key: string; dir: { l?: boolean; r?: boolean; t?: boolean; b?: boolean }; cls: string; cursor: string }[] = [
+  { key: "tl", dir: { t: true, l: true }, cls: "-left-1 -top-1", cursor: "nwse-resize" },
+  { key: "tr", dir: { t: true, r: true }, cls: "-right-1 -top-1", cursor: "nesw-resize" },
+  { key: "bl", dir: { b: true, l: true }, cls: "-left-1 -bottom-1", cursor: "nesw-resize" },
+  { key: "br", dir: { b: true, r: true }, cls: "-right-1 -bottom-1", cursor: "nwse-resize" },
+  { key: "t", dir: { t: true }, cls: "left-1/2 -top-1 -translate-x-1/2", cursor: "ns-resize" },
+  { key: "b", dir: { b: true }, cls: "left-1/2 -bottom-1 -translate-x-1/2", cursor: "ns-resize" },
+  { key: "l", dir: { l: true }, cls: "-left-1 top-1/2 -translate-y-1/2", cursor: "ew-resize" },
+  { key: "r", dir: { r: true }, cls: "-right-1 top-1/2 -translate-y-1/2", cursor: "ew-resize" },
+];
+
+function FieldOverlay({
+  field, selected, onSelect, pageW, pageH, scale, showText,
+}: {
+  field: Field; selected: boolean; onSelect: () => void;
+  pageW: number; pageH: number; scale: number; showText: boolean;
+}) {
+  const { doc, updateField, commitGeometry } = useDoc();
   const color = field.roleColor ?? "var(--accent)";
   const soft = field.roleSoft ?? "var(--accent-soft)";
   const locked = !!field.locked;
+  const gestureRef = useRef<
+    | null
+    | {
+        mode: "move" | "resize";
+        dir: { l?: boolean; r?: boolean; t?: boolean; b?: boolean };
+        startX: number; startY: number; startRect: Rect; cardW: number; cardH: number;
+        before: DetectedBlock[]; aspect: number;
+      }
+  >(null);
+  const [dragging, setDragging] = useState(false);
+
+  const begin = (e: RPointerEvent, mode: "move" | "resize", dir: { l?: boolean; r?: boolean; t?: boolean; b?: boolean } = {}) => {
+    if (locked || !field.rectPt || !doc) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onSelect();
+    const cardEl = (e.currentTarget as HTMLElement).closest("[data-card]") as HTMLElement | null;
+    const cr = cardEl?.getBoundingClientRect();
+    if (!cr) return;
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    gestureRef.current = {
+      mode, dir, startX: e.clientX, startY: e.clientY, startRect: { ...field.rectPt },
+      cardW: cr.width, cardH: cr.height, before: doc.blocks,
+      aspect: field.rectPt.w / Math.max(field.rectPt.h, 0.01),
+    };
+    setDragging(true);
+  };
+
+  const move = (e: RPointerEvent) => {
+    const g = gestureRef.current;
+    if (!g) return;
+    const dxPt = ((e.clientX - g.startX) / g.cardW) * pageW;
+    const dyPt = ((e.clientY - g.startY) / g.cardH) * pageH;
+    const r: Rect = { ...g.startRect };
+    if (g.mode === "move") {
+      r.x = g.startRect.x + dxPt;
+      r.y = g.startRect.y + dyPt;
+    } else {
+      if (g.dir.r) r.w = g.startRect.w + dxPt;
+      if (g.dir.l) { r.x = g.startRect.x + dxPt; r.w = g.startRect.w - dxPt; }
+      if (g.dir.b) r.h = g.startRect.h + dyPt;
+      if (g.dir.t) { r.y = g.startRect.y + dyPt; r.h = g.startRect.h - dyPt; }
+      if (e.shiftKey && (g.dir.l || g.dir.r) && (g.dir.t || g.dir.b)) {
+        const w = Math.max(r.w, MIN_DIM_PT);
+        const h = w / g.aspect;
+        if (g.dir.t) r.y = g.startRect.y + (g.startRect.h - h);
+        r.h = h;
+      }
+    }
+    updateField(field.id, { rect: clampRect(r, pageW, pageH) });
+  };
+
+  const end = (e: RPointerEvent) => {
+    const g = gestureRef.current;
+    if (!g) return;
+    (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+    gestureRef.current = null;
+    setDragging(false);
+    commitGeometry(g.before);
+  };
+
+  const cancel = () => {
+    const g = gestureRef.current;
+    if (!g) return;
+    updateField(field.id, { rect: g.startRect }); // revert, no commit
+    gestureRef.current = null;
+    setDragging(false);
+  };
+
+  // Escape aborts an in-progress drag (pointer cancellation companion).
+  useEffect(() => {
+    if (!dragging) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") cancel(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dragging]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handlers = {
+    onPointerMove: move,
+    onPointerUp: end,
+    onPointerCancel: cancel,
+  };
+
   return (
     <div
       role="button"
       tabIndex={0}
-      onClick={onSelect}
+      onClick={(e) => { e.stopPropagation(); onSelect(); }}
+      onPointerDown={(e) => begin(e, "move")}
+      {...handlers}
       title={field.roleLabel ? `${field.roleLabel}${field.roleConfidence != null ? ` · ${Math.round(field.roleConfidence * 100)}%` : ""}` : undefined}
-      className={cn(
-        "absolute group",
-        locked ? "cursor-default" : "cursor-pointer",
-        selected ? "z-10" : "z-0",
-      )}
+      className={cn("absolute group touch-none", locked ? "cursor-default" : dragging ? "cursor-grabbing" : "cursor-grab", selected ? "z-10" : "z-0")}
       style={{ left: `${field.box.x}%`, top: `${field.box.y}%`, width: `${field.box.w}%`, height: `${field.box.h}%` }}
     >
       <span
@@ -139,93 +314,207 @@ function FieldOverlay({ field, selected, onSelect }: { field: Field; selected: b
         style={{
           borderColor: color,
           borderWidth: selected ? 2 : 1,
-          // locked art gets a solid border; everything else dashes until hovered/selected.
           borderStyle: selected || locked ? "solid" : "dashed",
           background: selected ? soft : "transparent",
           opacity: selected || locked ? 1 : 0.7,
         }}
       />
-      {/* lock affordance for logo / brand / protected artwork */}
+      {showText && field.kind !== "image" && (field.value || field.name) ? <OverlayText field={field} scale={scale} /> : null}
       {locked && (
-        <span
-          className="absolute -top-1.5 -left-1.5 h-4 w-4 rounded-full text-white flex items-center justify-center shadow"
-          style={{ background: color }}
-          title="Locked artwork — preserved, not an editable field"
-        >
+        <span className="absolute -top-1.5 -left-1.5 h-4 w-4 rounded-full text-white flex items-center justify-center shadow" style={{ background: color }} title="Locked artwork — preserved, not an editable field">
           <Lock size={10} />
         </span>
       )}
-      {/* preflight badge */}
-      <span className="absolute -top-1.5 -right-1.5 h-4 min-w-4 px-1 rounded-full bg-[var(--danger)] text-white text-[9px] font-bold flex items-center justify-center shadow">
-        {field.badge}
-      </span>
-      {/* font-readiness marker for a text block whose required font is not satisfied */}
+      <span className="absolute -top-1.5 -right-1.5 h-4 min-w-4 px-1 rounded-full bg-[var(--danger)] text-white text-[9px] font-bold flex items-center justify-center shadow">{field.badge}</span>
       {!locked && (field.fontStatus === "missing" || field.fontStatus === "invalid") && (
-        <span
-          className="absolute -bottom-1.5 -left-1.5 h-4 w-4 rounded-full text-white flex items-center justify-center shadow"
-          style={{ background: field.fontStatus === "invalid" ? "#d23b3b" : "#b4791f" }}
-          title={`Font ${field.fontStatus}${(field.fontReasons?.length ?? 0) > 0 ? ` — ${field.fontReasons!.join("; ")}` : ""}`}
-        >
+        <span className="absolute -bottom-1.5 -left-1.5 h-4 w-4 rounded-full text-white flex items-center justify-center shadow" style={{ background: field.fontStatus === "invalid" ? "#d23b3b" : "#b4791f" }} title={`Font ${field.fontStatus}${(field.fontReasons?.length ?? 0) > 0 ? ` — ${field.fontReasons!.join("; ")}` : ""}`}>
           <AlertTriangle size={10} />
         </span>
       )}
       {selected && !locked && (
         <>
-          {["-left-1 -top-1", "-right-1 -top-1", "-left-1 -bottom-1", "-right-1 -bottom-1"].map((p) => (
-            <span key={p} className={cn("absolute h-2 w-2 bg-white rounded-[1px]", p)} style={{ border: `1px solid ${color}` }} />
+          {HANDLES.map((h) => (
+            <span
+              key={h.key}
+              onPointerDown={(e) => begin(e, "resize", h.dir)}
+              {...handlers}
+              className={cn("absolute h-2.5 w-2.5 bg-white rounded-[1px] touch-none", h.cls)}
+              style={{ border: `1px solid ${color}`, cursor: h.cursor }}
+            />
           ))}
-          <FloatingFieldToolbar field={field} />
+          <FloatingFieldToolbar field={field} pageW={pageW} pageH={pageH} />
         </>
       )}
     </div>
   );
 }
 
-export function CanvasStage({ selectedId, onSelect }: { selectedId: string | null; onSelect: (id: string) => void }) {
-  const { doc, fields, preview, page, phase, error } = useDoc();
-  const live = !!doc;
-  const list = live ? fields : FIELDS;
-  const pageBox = doc?.pages[page];
+/** Backdrop image for a page: the original preset preview, or a lazily-fetched variant (abortable). */
+function useBackdrop(docId: string | undefined, page: number, variant: PreviewVariant, originalUrl: string | null) {
+  const [url, setUrl] = useState<string | null>(originalUrl);
+  useEffect(() => {
+    if (!docId || variant === "original") { setUrl(originalUrl); return; }
+    const ctrl = new AbortController();
+    (async () => {
+      try {
+        const r = await fetch(`${API_BASE}/documents/${docId}/preview?page=${page}&variant=${variant}`, { signal: ctrl.signal });
+        if (!r.ok) throw new Error(String(r.status));
+        const j = (await r.json()) as { url: string };
+        setUrl(j.url);
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") setUrl(originalUrl); // variant not ready → fall back
+      }
+    })();
+    return () => ctrl.abort(); // cancel a stale variant fetch so it can't replace a newer one
+  }, [docId, page, variant, originalUrl]);
+  return url;
+}
+
+function SafeAreaGuide({ pageW, pageH, marginIn }: { pageW: number; pageH: number; marginIn: number | null }) {
+  if (marginIn == null) return null;
+  const s = safeRect(pageW, pageH, marginIn);
+  return (
+    <span
+      className="absolute pointer-events-none rounded-[1px]"
+      style={{
+        left: `${(s.x / pageW) * 100}%`, top: `${(s.y / pageH) * 100}%`,
+        width: `${(s.w / pageW) * 100}%`, height: `${(s.h / pageH) * 100}%`,
+        border: "1px dashed #3fb27f", boxShadow: "0 0 0 1px rgba(63,178,127,0.15)",
+      }}
+      title={`Safe area · ${marginIn}" margin`}
+    />
+  );
+}
+
+function PageCard({ pageIndex }: { pageIndex: number }) {
+  const { doc, allFields, selectedId, setSelectedId, previewVariant, safeMarginIn, showOverlays, zoom } = useDoc();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [cardPx, setCardPx] = useState({ w: 1, h: 1 });
+
+  const pageBox = doc?.pages[pageIndex];
+  const pageW = pageBox?.width_pt || 1;
+  const pageH = pageBox?.height_pt || 1;
   const ratio = pageBox && pageBox.height_pt ? pageBox.width_pt / pageBox.height_pt : 3.63 / 2.13;
+
+  // original backdrop for this page comes from the document's preset preview urls
+  const pv = doc?.preview_urls.find((p) => p.page === pageIndex) ?? null;
+  const backdrop = useBackdrop(doc?.id, pageIndex, previewVariant, pv?.url ?? null);
+
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    const obs = new ResizeObserver(() => {
+      const r = el.getBoundingClientRect();
+      setCardPx({ w: r.width, h: r.height });
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  const scale = cardPx.h / pageH; // px per pt, for overlay text sizing
+  const fields = allFields.filter((f) => f.page === pageIndex);
+  const widthStyle = { width: `min(${Math.round(640 * zoom)}px, ${Math.round(78 * zoom)}%)` };
+
+  return (
+    <div
+      ref={cardRef}
+      data-card
+      className="relative shadow-[0_6px_24px_rgba(0,0,0,0.18)] bg-white shrink-0"
+      style={{ ...widthStyle, aspectRatio: `${ratio}` }}
+      onPointerDown={() => setSelectedId(null)}
+    >
+      {backdrop ? (
+        <img src={backdrop} alt="artwork preview" className="absolute inset-0 h-full w-full object-contain select-none" draggable={false} />
+      ) : (
+        <div className="absolute inset-0 bg-[var(--surface-2)]" />
+      )}
+      <SafeAreaGuide pageW={pageW} pageH={pageH} marginIn={safeMarginIn} />
+      {showOverlays && fields.map((f) => (
+        <FieldOverlay
+          key={f.id}
+          field={f}
+          selected={f.id === selectedId}
+          onSelect={() => setSelectedId(f.id)}
+          pageW={pageW}
+          pageH={pageH}
+          scale={scale}
+          showText={f.id === selectedId}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function CanvasStage() {
+  const { doc, page, phase, error, selectedId, applyFieldEdit, pageView } = useDoc();
+  const live = !!doc;
+
+  // Keyboard nudge: move the selected unlocked block (Arrow = 1pt, Shift+Arrow = 10pt).
+  useEffect(() => {
+    if (!selectedId || !doc) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      const map: Record<string, [number, number]> = {
+        ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+      };
+      const d = map[e.key];
+      if (!d) return;
+      const b = doc.blocks.find((x) => x.id === selectedId);
+      if (!b) return;
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 1;
+      const pageBox = doc.pages[b.page];
+      if (!pageBox?.width_pt || !pageBox?.height_pt) return;
+      const r = clampRect({ x: b.rect.x + d[0] * step, y: b.rect.y + d[1] * step, w: b.rect.w, h: b.rect.h }, pageBox.width_pt, pageBox.height_pt);
+      applyFieldEdit(selectedId, { rect: r });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedId, doc, applyFieldEdit]);
+
+  const pages = pageView === "split" && doc && doc.page_count > 1 ? [page, Math.min(page + 1, doc.page_count - 1)].filter((p, i, a) => a.indexOf(p) === i) : [page];
 
   return (
     <div className="flex-1 min-h-0 flex flex-col items-center justify-start overflow-auto bg-[var(--bg-app)] p-4 gap-3">
       <CanvasToolbar />
       {live ? <RoleLegend /> : null}
       {phase === "processing" || phase === "uploading" ? (
-        <div className="text-[13px] text-[var(--muted)] mt-6">
-          {phase === "uploading" ? "Uploading…" : "Detecting blocks…"}
-        </div>
+        <div className="text-[13px] text-[var(--muted)] mt-6">{phase === "uploading" ? "Uploading…" : "Detecting blocks…"}</div>
       ) : null}
       {phase === "failed" && error ? (
         <div className="text-[13px] text-[var(--danger)] mt-6 max-w-[480px] text-center">{error}</div>
       ) : null}
-      {/* card */}
-      <div
-        className="relative shadow-[0_6px_24px_rgba(0,0,0,0.18)] bg-white"
-        style={{ width: "min(640px,78%)", aspectRatio: `${ratio}` }}
-      >
-        {live ? (
-          preview ? (
-            <img src={preview.url} alt="artwork preview" className="absolute inset-0 h-full w-full object-contain" />
-          ) : (
-            <div className="absolute inset-0 bg-[var(--surface-2)]" />
-          )
-        ) : (
+      {live ? (
+        <div className="flex items-start justify-center gap-4 w-full">
+          {pages.map((p) => <PageCard key={p} pageIndex={p} />)}
+        </div>
+      ) : (
+        <div className="relative shadow-[0_6px_24px_rgba(0,0,0,0.18)] bg-white" style={{ width: "min(640px,78%)", aspectRatio: `${3.63 / 2.13}` }}>
           <CardArtwork />
-        )}
-        {list.map((f) => (
-          <FieldOverlay key={f.id} field={f} selected={f.id === selectedId} onSelect={() => onSelect(f.id)} />
-        ))}
-      </div>
+          {FIELDS.map((f) => (
+            <MockOverlay key={f.id} field={f} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
-const PT_PER_IN = 72;
+/** Non-interactive overlay used only in the static no-document demo. */
+function MockOverlay({ field }: { field: Field }) {
+  return (
+    <div className="absolute" style={{ left: `${field.box.x}%`, top: `${field.box.y}%`, width: `${field.box.w}%`, height: `${field.box.h}%` }}>
+      <span className="absolute inset-0 rounded-[1px]" style={{ border: "1px dashed var(--accent)", opacity: 0.7 }} />
+      <span className="absolute -top-1.5 -right-1.5 h-4 min-w-4 px-1 rounded-full bg-[var(--danger)] text-white text-[9px] font-bold flex items-center justify-center shadow">{field.badge}</span>
+    </div>
+  );
+}
+
+const PT_IN = PT_PER_IN;
 function fmtSize(wPt?: number, hPt?: number): string {
   if (!wPt || !hPt) return CARD.trim;
-  return `${(wPt / PT_PER_IN).toFixed(2)} × ${(hPt / PT_PER_IN).toFixed(2)} in`;
+  return `${(wPt / PT_IN).toFixed(2)} × ${(hPt / PT_IN).toFixed(2)} in`;
 }
 
 export function CanvasFooter() {
@@ -240,10 +529,7 @@ export function CanvasFooter() {
           <button
             key={i}
             onClick={() => setPage(i)}
-            className={cn(
-              "flex items-center gap-1.5 h-6 px-2 rounded-[var(--radius-control)] shrink-0",
-              i === page ? "bg-[var(--accent-soft)] text-[var(--accent)] font-semibold" : "text-[var(--muted)] hover:bg-black/5",
-            )}
+            className={cn("flex items-center gap-1.5 h-6 px-2 rounded-[var(--radius-control)] shrink-0", i === page ? "bg-[var(--accent-soft)] text-[var(--accent)] font-semibold" : "text-[var(--muted)] hover:bg-black/5")}
           >
             <Square size={12} /> Page {i + 1}
             <span className="text-[var(--faint)]">({fmtSize(pages[i]?.width_pt, pages[i]?.height_pt)})</span>

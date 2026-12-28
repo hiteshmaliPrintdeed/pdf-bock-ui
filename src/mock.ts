@@ -1,6 +1,6 @@
 // Static mock data for the PDF Block Builder UI shell.
 // Nothing here is wired to a backend — it only feeds the presentation.
-import type { ContentRole } from "./api";
+import type { ContentRole, Rect } from "./api";
 
 export type SectionId = "fields" | "pdfprep" | "fileinfo" | "records" | "proof";
 export type FieldKind = "textline" | "textflow" | "image";
@@ -27,6 +27,10 @@ export interface Field {
   font?: string | null;
   size?: number | null;
   align?: "left" | "center" | "right" | "justify";
+  /** overflow behavior ("When long"): keep size / clip / shrink to fit */
+  fitting?: "asis" | "cutoff" | "shrink";
+  /** exact block rect in PDF points (live mode) for precise drag/resize math */
+  rectPt?: Rect;
   color?: string;
   confidence?: number;
   page?: number;
