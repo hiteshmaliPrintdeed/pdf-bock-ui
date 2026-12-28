@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPoi
 import {
   Eye, SquareDashed, Scissors, Minus, Plus, Maximize2, Scan, Columns2, Square,
   Database, Type as TypeIcon, AlignCenter, Expand, Lock, Combine, Trash2, Settings2,
-  AlertTriangle, Undo2, Redo2,
+  AlertTriangle, Undo2, Redo2, Loader2,
 } from "lucide-react";
 import { IconButton, Select, cn } from "./ui";
 import { FIELDS, CARD, type Field } from "./mock";
@@ -349,25 +349,40 @@ function FieldOverlay({
   );
 }
 
-/** Backdrop image for a page: the original preset preview, or a lazily-fetched variant (abortable). */
+/** Backdrop image for a page: the original preset preview, or a lazily-fetched variant. While the
+ *  cleaned substrate is still being (re)built the endpoint 404s, so we keep the original backdrop and
+ *  retry with backoff, flagging `building` for a hint. Aborts stale fetches on variant/page change. */
 function useBackdrop(docId: string | undefined, page: number, variant: PreviewVariant, originalUrl: string | null) {
   const [url, setUrl] = useState<string | null>(originalUrl);
+  const [building, setBuilding] = useState(false);
   useEffect(() => {
-    if (!docId || variant === "original") { setUrl(originalUrl); return; }
+    if (!docId || variant === "original") { setUrl(originalUrl); setBuilding(false); return; }
     const ctrl = new AbortController();
+    let cancelled = false;
+    const delays = [0, 600, 1200, 2000, 3000, 4000, 5000]; // ~16s of retries while the substrate builds
     (async () => {
-      try {
-        const r = await fetch(`${API_BASE}/documents/${docId}/preview?page=${page}&variant=${variant}`, { signal: ctrl.signal });
-        if (!r.ok) throw new Error(String(r.status));
-        const j = (await r.json()) as { url: string };
-        setUrl(j.url);
-      } catch (e) {
-        if ((e as Error).name !== "AbortError") setUrl(originalUrl); // variant not ready → fall back
+      for (let i = 0; i < delays.length; i++) {
+        if (cancelled) return;
+        if (delays[i]) await new Promise((r) => setTimeout(r, delays[i]));
+        if (cancelled) return;
+        try {
+          const r = await fetch(`${API_BASE}/documents/${docId}/preview?page=${page}&variant=${variant}`, { signal: ctrl.signal });
+          if (r.status === 404) { setBuilding(true); setUrl(originalUrl); continue; } // not ready → retry
+          if (!r.ok) throw new Error(String(r.status));
+          const j = (await r.json()) as { url: string };
+          if (!cancelled) { setUrl(j.url); setBuilding(false); }
+          return;
+        } catch (e) {
+          if ((e as Error).name === "AbortError") return;
+          if (!cancelled) { setUrl(originalUrl); setBuilding(false); } // hard error → keep original
+          return;
+        }
       }
+      if (!cancelled) setBuilding(false); // gave up → leave original as the fallback
     })();
-    return () => ctrl.abort(); // cancel a stale variant fetch so it can't replace a newer one
+    return () => { cancelled = true; ctrl.abort(); };
   }, [docId, page, variant, originalUrl]);
-  return url;
+  return { url, building };
 }
 
 function SafeAreaGuide({ pageW, pageH, marginIn }: { pageW: number; pageH: number; marginIn: number | null }) {
@@ -398,7 +413,10 @@ function PageCard({ pageIndex }: { pageIndex: number }) {
 
   // original backdrop for this page comes from the document's preset preview urls
   const pv = doc?.preview_urls.find((p) => p.page === pageIndex) ?? null;
-  const backdrop = useBackdrop(doc?.id, pageIndex, previewVariant, pv?.url ?? null);
+  const { url: backdrop, building } = useBackdrop(doc?.id, pageIndex, previewVariant, pv?.url ?? null);
+  // On a cleaned/personalized backdrop the baked text is gone, so draw every exported block's text as a
+  // movable overlay; on the original backdrop only the selected one (avoid doubling the baked text).
+  const textBackdrop = previewVariant === "cleaned" || previewVariant === "personalized";
 
   useLayoutEffect(() => {
     const el = cardRef.current;
@@ -438,9 +456,14 @@ function PageCard({ pageIndex }: { pageIndex: number }) {
           pageW={pageW}
           pageH={pageH}
           scale={scale}
-          showText={f.id === selectedId}
+          showText={textBackdrop ? (!!f.exported && f.kind !== "image") : f.id === selectedId}
         />
       ))}
+      {building && (
+        <span className="absolute left-2 top-2 z-30 inline-flex items-center gap-1.5 h-6 px-2 rounded-full bg-black/70 text-white text-[11px] font-semibold pointer-events-none">
+          <Loader2 size={12} className="animate-spin" /> Updating preview…
+        </span>
+      )}
     </div>
   );
 }

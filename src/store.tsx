@@ -153,7 +153,9 @@ export function DocProvider({ children }: { children: ReactNode }) {
   // ── canvas view state ──
   const [zoom, setZoom] = useState(1);
   const [showOverlays, setShowOverlays] = useState(true);
-  const [previewVariant, setPreviewVariant] = useState<PreviewVariant>("original");
+  // Default to the cleaned substrate so the editor backdrop has no baked placeholder text — moving a
+  // block then leaves no "shadow" of the old text. Falls back to original until the substrate is ready.
+  const [previewVariant, setPreviewVariant] = useState<PreviewVariant>("cleaned");
   const [safeMarginIn, setSafeMarginIn] = useState<number | null>(0.125);
   const [pageView, setPageView] = useState<PageView>("single");
   // ── undo/redo: snapshots of doc.blocks, newest last ──
@@ -180,7 +182,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
     setPage(0);
     setHistory([]);
     setFuture([]);
-    setPreviewVariant("original");
+    setPreviewVariant("cleaned");
     try {
       const id = await uploadDocument(file);
       setPhase("processing");
