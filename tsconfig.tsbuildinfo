@@ -1,1 +1,1 @@
-{"root":["./src/api.ts","./src/app.tsx","./src/canvas.tsx","./src/chrome.tsx","./src/inspector.tsx","./src/main.tsx","./src/mock.ts","./src/panels.tsx","./src/store.tsx","./src/ui.tsx"],"errors":true,"version":"5.9.3"}
+{"root":["./src/api.ts","./src/app.tsx","./src/canvas.tsx","./src/chrome.tsx","./src/compare.tsx","./src/fonts.tsx","./src/geometry.ts","./src/inspector.tsx","./src/main.tsx","./src/mock.ts","./src/panels.tsx","./src/roles.ts","./src/store.tsx","./src/ui.tsx"],"errors":true,"version":"5.9.3"}
