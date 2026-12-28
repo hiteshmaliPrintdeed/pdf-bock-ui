@@ -4,8 +4,8 @@
 // during a gesture, commitGeometry on release) and are validated with clampRect.
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPointerEvent } from "react";
 import {
-  Eye, SquareDashed, Scissors, Minus, Plus, Maximize2, Scan, Columns2, Square,
-  Database, Type as TypeIcon, AlignCenter, Expand, Lock, Combine, Trash2, Settings2,
+  Eye, SquareDashed, Scissors, Minus, Plus, Maximize2, Columns2, Square,
+  Type as TypeIcon, AlignCenter, Expand, Lock,
   AlertTriangle, Undo2, Redo2, Loader2,
 } from "lucide-react";
 import { IconButton, Select, cn } from "./ui";
@@ -34,10 +34,6 @@ function CanvasToolbar() {
 
   return (
     <div className="flex items-center gap-1 h-9 px-2 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-card)]">
-      <button className="flex items-center gap-1.5 h-7 px-2 rounded-[var(--radius-control)] text-[var(--muted)] hover:bg-black/5">
-        <Settings2 size={15} /> <span className="font-semibold">Display</span>
-      </button>
-      <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
       <IconButton title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={undo}><Undo2 size={16} /></IconButton>
       <IconButton title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={redo}><Redo2 size={16} /></IconButton>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
@@ -73,10 +69,6 @@ function CanvasToolbar() {
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
       <IconButton title="Single page view" active={pageView === "single"} onClick={() => setPageView("single")}><Square size={15} /></IconButton>
       <IconButton title="Side-by-side page view" active={pageView === "split"} onClick={() => setPageView("split")}><Columns2 size={16} /></IconButton>
-      <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
-      <button className="flex items-center gap-1.5 h-7 px-2 rounded-[var(--radius-control)] text-[var(--muted)] hover:bg-black/5">
-        <Database size={15} /> <span className="font-semibold">Data preview</span>
-      </button>
     </div>
   );
 }
@@ -132,9 +124,6 @@ function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: nu
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
       <IconButton title={`Align: ${align} (click to cycle)`} className="h-6 w-6" onClick={cycleAlign}><AlignCenter size={15} /></IconButton>
       <IconButton title="Expand to safe area" className="h-6 w-6" onClick={expandToSafe}><Expand size={15} /></IconButton>
-      <IconButton title="Lock position (coming soon)" className="h-6 w-6" disabled><Lock size={14} /></IconButton>
-      <IconButton title="Convert to virtual block (coming soon)" className="h-6 w-6" disabled><Combine size={15} /></IconButton>
-      <IconButton title="Delete block (coming soon)" className="h-6 w-6" disabled><Trash2 size={14} /></IconButton>
     </div>
   );
 }
@@ -563,7 +552,6 @@ export function CanvasFooter() {
           <Square size={12} /> Page 1 <span className="text-[var(--faint)]">({CARD.trim})</span>
         </button>
       )}
-      <IconButton title="Show page thumbnails" className="h-6 w-6 shrink-0"><Scan size={14} /></IconButton>
       <div className="ml-auto flex items-center gap-3 text-[var(--muted)] shrink-0">
         <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-[#e36a6a]" /> Bleed</span>
         <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-[#5b8def]" /> Trim</span>

@@ -204,12 +204,14 @@ export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputEleme
   );
 }
 
-export function SearchInput({ placeholder }: { placeholder: string }) {
+export function SearchInput({ placeholder, value, onChange }: { placeholder: string; value?: string; onChange?: (v: string) => void }) {
   return (
     <div className="relative flex items-center">
       <Search size={14} className="absolute left-2.5 text-[var(--faint)]" />
       <input
         placeholder={placeholder}
+        value={value}
+        onChange={onChange ? (e) => onChange(e.target.value) : undefined}
         className="h-8 w-full pl-8 pr-2.5 text-[12.5px] bg-white border border-[var(--border)] rounded-[var(--radius-control)] placeholder:text-[var(--faint)] focus:outline-none focus:border-[var(--accent)]"
       />
     </div>

@@ -1,9 +1,9 @@
 // Global chrome: top app bar, file tab bar, left tool rail, section tabs.
 import { useRef } from "react";
 import {
-  Stamp, FileText, Store, Settings2, ChevronsUpDown, ChevronDown, Plus, X, Folder,
-  Undo2, Redo2, Clock, ClipboardCheck, ScanEye, Download, MousePointer2, Type, Image as ImageIcon,
-  QrCode, Ruler, Hand, Rows3, Wrench, Info, Database, HelpCircle, Loader2, Upload, GitCompare,
+  Stamp, FileText, Store, Settings2, ChevronsUpDown, ChevronDown, Plus, Folder,
+  Undo2, Redo2, Clock, ClipboardCheck, ScanEye, Download, MousePointer2,
+  Rows3, Wrench, Info, Database, HelpCircle, Loader2, Upload, GitCompare,
 } from "lucide-react";
 import { Button, IconButton, cn } from "./ui";
 import { SECTIONS, CARD, type SectionId } from "./mock";
@@ -54,7 +54,7 @@ export function TopBar() {
 }
 
 export function FileTabBar() {
-  const { doc, phase, allFields, upload, doExport, exportPhase, exportUrl, setCompareOpen } = useDoc();
+  const { doc, phase, allFields, upload, doExport, exportPhase, exportUrl, setCompareOpen, undo, redo, canUndo, canRedo } = useDoc();
   const fileRef = useRef<HTMLInputElement>(null);
   const busy = phase === "uploading" || phase === "processing";
 
@@ -83,14 +83,13 @@ export function FileTabBar() {
       <div className="flex items-center gap-1.5 h-7 pl-2 pr-1.5 bg-[var(--accent-soft)] border border-[var(--accent-border)] rounded-[var(--radius-control)] max-w-[260px]">
         <FileText size={14} className="text-[var(--accent)] shrink-0" />
         <span className="font-semibold text-[12.5px] truncate">{doc?.filename ?? CARD.file}</span>
-        <IconButton title="Close" className="h-5 w-5"><X size={13} /></IconButton>
       </div>
       <IconButton title="Open a file" onClick={() => fileRef.current?.click()}><Plus size={16} /></IconButton>
 
       <div className="mx-1 h-5 w-px bg-[var(--border-soft)]" />
       <Button variant="ghost" size="sm" onClick={() => fileRef.current?.click()}><Folder size={15} /> Open</Button>
-      <IconButton title="Undo"><Undo2 size={15} /></IconButton>
-      <IconButton title="Redo"><Redo2 size={15} /></IconButton>
+      <IconButton title="Undo" disabled={!canUndo} onClick={undo}><Undo2 size={15} /></IconButton>
+      <IconButton title="Redo" disabled={!canRedo} onClick={redo}><Redo2 size={15} /></IconButton>
 
       <div className="mx-1 h-5 w-px bg-[var(--border-soft)]" />
       <div className="flex items-center gap-1.5 text-[var(--muted)] px-1.5">
@@ -112,7 +111,6 @@ export function FileTabBar() {
           </a>
         ) : null}
         <Button variant="default" size="md" disabled={!doc} onClick={() => setCompareOpen(true)}><GitCompare size={15} /> Compare</Button>
-        <Button variant="default" size="md"><ScanEye size={15} /> Proof</Button>
         <Button
           variant="primary"
           size="md"
@@ -127,26 +125,14 @@ export function FileTabBar() {
   );
 }
 
-const RAIL_TOOLS = [
-  { icon: MousePointer2, title: "Pick", active: true },
-  { icon: Type, title: "Text field" },
-  { icon: ImageIcon, title: "Picture field" },
-  { icon: QrCode, title: "Combine fields" },
-  { icon: Ruler, title: "Guide" },
-  { icon: Hand, title: "Hand" },
-];
-
 export function IconRail() {
+  const { undo, redo, canUndo, canRedo } = useDoc();
   return (
     <div className="flex flex-col items-center gap-1 py-2 w-11 bg-[var(--bg-app)] border-r border-[var(--border)]">
-      {RAIL_TOOLS.map((t) => (
-        <IconButton key={t.title} title={t.title} active={t.active} className="h-8 w-8">
-          <t.icon size={17} />
-        </IconButton>
-      ))}
+      <IconButton title="Pick" active className="h-8 w-8"><MousePointer2 size={17} /></IconButton>
       <div className="mt-auto flex flex-col items-center gap-1">
-        <IconButton title="Undo" className="h-8 w-8"><Undo2 size={16} /></IconButton>
-        <IconButton title="Redo" className="h-8 w-8"><Redo2 size={16} /></IconButton>
+        <IconButton title="Undo" disabled={!canUndo} onClick={undo} className="h-8 w-8"><Undo2 size={16} /></IconButton>
+        <IconButton title="Redo" disabled={!canRedo} onClick={redo} className="h-8 w-8"><Redo2 size={16} /></IconButton>
       </div>
     </div>
   );

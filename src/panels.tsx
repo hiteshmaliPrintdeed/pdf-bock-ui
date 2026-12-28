@@ -1,7 +1,7 @@
 // The five section panels that fill the left column.
 import { useState, type ReactNode } from "react";
 import {
-  RotateCw, Minimize2, Type, Image as ImageIcon, QrCode, ArrowUp, ArrowDown, Eye, Lock, X,
+  RotateCw, Type, Image as ImageIcon, X,
   Plus, CircleCheck, Clock, Package, FileText, Database, ChevronRight, Upload, Download,
   FilePlus2, FlaskConical, ListChecks, Link2, Layers, StickyNote, Webhook, ArrowRightCircle,
   AlertTriangle,
@@ -29,7 +29,7 @@ function Scroll({ children }: { children: ReactNode }) {
 }
 
 /* ── Fields ───────────────────────────────────────────────────────────── */
-function FieldRow({ field, selected, onSelect }: { field: Field; selected: boolean; onSelect: () => void }) {
+function FieldRow({ field, selected, onSelect, onToggleExport }: { field: Field; selected: boolean; onSelect: () => void; onToggleExport?: (v: boolean) => void }) {
   return (
     <div
       onClick={onSelect}
@@ -38,7 +38,9 @@ function FieldRow({ field, selected, onSelect }: { field: Field; selected: boole
         selected ? "bg-[var(--accent-soft)] border-[var(--accent)]" : "border-transparent hover:bg-[var(--surface-2)]",
       )}
     >
-      <Checkbox checked={field.exported} title="Export to OPS" />
+      <span onClick={(e) => e.stopPropagation()} className="flex items-center">
+        <Checkbox checked={field.exported} title="Export to OPS" onChange={onToggleExport} />
+      </span>
       <span className="relative flex items-center text-[var(--muted)]">
         <Type size={15} />
         {field.issues > 0 && <span className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--danger)]" />}
@@ -56,17 +58,7 @@ function FieldRow({ field, selected, onSelect }: { field: Field; selected: boole
           {field.roleConfidence != null ? `${Math.round(field.roleConfidence * 100)}%` : ""}
         </span>
       ) : null}
-      {selected ? (
-        <div className="ml-auto flex items-center gap-0.5">
-          <IconButton title="Move up" className="h-6 w-6"><ArrowUp size={14} /></IconButton>
-          <IconButton title="Move down" className="h-6 w-6"><ArrowDown size={14} /></IconButton>
-          <IconButton title="Hide" className="h-6 w-6"><Eye size={14} /></IconButton>
-          <IconButton title="Lock" className="h-6 w-6"><Lock size={13} /></IconButton>
-          <IconButton title="Delete" className="h-6 w-6"><X size={14} /></IconButton>
-        </div>
-      ) : (
-        <span className="ml-auto text-[12px] text-[var(--faint)]">{field.kindLabel}</span>
-      )}
+      <span className="ml-auto text-[12px] text-[var(--faint)]">{field.kindLabel}</span>
     </div>
   );
 }
@@ -119,42 +111,22 @@ function ExportBlockedBanner({ onSelect }: { onSelect: (id: string) => void }) {
 }
 
 export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | null; onSelect: (id: string) => void }) {
-  const { doc, fields, page } = useDoc();
+  const { doc, fields, page, updateField } = useDoc();
   const [showAll, setShowAll] = useState(false);
+  const [query, setQuery] = useState("");
   const live = !!doc;
   // Hide locked art / shadow / decoration from the editable list unless "Show all".
   const hiddenCount = live ? fields.filter((f) => f.hiddenRole).length : 0;
-  const list = live ? (showAll ? fields : fields.filter((f) => !f.hiddenRole)) : FIELDS;
+  const base = live ? (showAll ? fields : fields.filter((f) => !f.hiddenRole)) : FIELDS;
+  const q = query.trim().toLowerCase();
+  const list = q ? base.filter((f) => f.name.toLowerCase().includes(q)) : base;
   const pageLabel = live ? `${list.length} on page ${page + 1}` : CARD.shown;
   return (
     <div className="flex flex-col h-full">
-      <PanelHead
-        title="Fields"
-        count={pageLabel}
-        actions={
-          <>
-            <IconButton title="Find fields again"><RotateCw size={15} /></IconButton>
-            <IconButton title="Close all groups"><Minimize2 size={15} /></IconButton>
-          </>
-        }
-      />
+      <PanelHead title="Fields" count={pageLabel} />
       <ExportBlockedBanner onSelect={onSelect} />
       <div className="p-3 flex flex-col gap-2.5 border-b border-[var(--border-hair)]">
-        <div className="grid grid-cols-3 gap-2">
-          <Button variant="default"><Type size={15} /> Text</Button>
-          <Button variant="default"><ImageIcon size={15} /> Picture</Button>
-          <Button variant="default"><QrCode size={15} /> Combine</Button>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="flex-1"><SearchInput placeholder="Find a field" /></div>
-          <Select value="all" className="w-28">
-            <option value="all">All</option>
-            <option value="text">Text</option>
-            <option value="image">Picture</option>
-            <option value="warnings">Not ready</option>
-            <option value="excluded">Left out</option>
-          </Select>
-        </div>
+        <SearchInput placeholder="Find a field" value={query} onChange={setQuery} />
         {live && hiddenCount > 0 ? (
           <label className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
             <Toggle on={showAll} onChange={setShowAll} />
@@ -172,7 +144,13 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
           <div className="px-3 py-4 text-[12px] text-[var(--faint)]">No blocks on this page.</div>
         ) : null}
         {list.map((f) => (
-          <FieldRow key={f.id} field={f} selected={f.id === selectedId} onSelect={() => onSelect(f.id)} />
+          <FieldRow
+            key={f.id}
+            field={f}
+            selected={f.id === selectedId}
+            onSelect={() => onSelect(f.id)}
+            onToggleExport={live ? (v) => updateField(f.id, { exported: v }) : undefined}
+          />
         ))}
 
         <div className="flex items-center gap-2 px-3 h-8 bg-[var(--surface-2)] text-[12px] text-[var(--muted)] font-semibold mt-1">
@@ -182,16 +160,8 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
           <div key={o.id} className="flex items-center gap-2 pl-3 pr-2 h-9 hover:bg-[var(--surface-2)]">
             <ImageIcon size={15} className="text-[var(--faint)]" />
             <span style={{ fontFamily: "var(--mono)" }} className="text-[13px] text-[var(--muted)]">{o.label}</span>
-            <Button size="sm" variant="subtle" className="ml-auto"><Plus size={13} /> Include</Button>
           </div>
         ))}
-
-        <div className="flex items-center gap-2 px-3 h-8 bg-[var(--surface-2)] text-[12px] text-[var(--muted)] font-semibold mt-1">
-          <Database size={13} /> Data sources <Badge tone="neutral">0</Badge>
-        </div>
-        <div className="p-3">
-          <Button variant="subtle" className="w-full"><Plus size={14} /> Add a data source</Button>
-        </div>
       </Scroll>
     </div>
   );
