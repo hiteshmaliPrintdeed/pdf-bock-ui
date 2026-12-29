@@ -12,7 +12,7 @@ import {
   type FontRequirement, type FontAsset, type PreviewVariant, type BlankDocumentSpec,
   type TextShadow, type PageBox, type Color,
 } from "./api";
-import { ROLE_META, blockPaint, isLockedRole, isHiddenRole } from "./roles";
+import { ROLE_META, blockPaint, isLockedRole, isHiddenRole, shadowLayerIds } from "./roles";
 import { clampRect, safeRect, trimRectPt, MIN_DIM_PT } from "./geometry";
 import type { Field, FieldShadow } from "./mock";
 
@@ -23,7 +23,9 @@ export const DEFAULT_SHADOW: TextShadow = {
   offset_x: 1,
   offset_y: 1,
   opacity: 0.5,
+  blur: 0,
   source: "manual",
+  source_detail: null,
   confidence: 1,
 };
 
@@ -46,7 +48,9 @@ function shadowToField(s: TextShadow | null | undefined): FieldShadow | null {
     offsetX: s.offset_x,
     offsetY: s.offset_y,
     opacity: s.opacity,
+    blur: s.blur ?? 0,
     source: s.source,
+    sourceDetail: s.source_detail ?? null,
     confidence: s.confidence,
   };
 }
@@ -85,6 +89,7 @@ function blockToField(
   page: { width_pt: number; height_pt: number } | undefined,
   badge: number,
   fontReq?: FontRequirement,
+  shadowLayer = false,
 ): Field {
   const pw = page?.width_pt || 1;
   const ph = page?.height_pt || 1;
@@ -133,6 +138,7 @@ function blockToField(
     fontReasons: fontReq?.reasons,
     shadow: b.kind === "text" ? shadowToField(b.shadow) : null,
     shadowOf: b.shadow_of ?? null,
+    shadowLayer,
   };
 }
 
@@ -311,7 +317,8 @@ export function DocProvider({ children }: { children: ReactNode }) {
         return;
       }
       setPhase("ready");
-      selectOne(ready.blocks[0]?.id ?? null);
+      const layers = shadowLayerIds(ready.blocks);
+      selectOne(ready.blocks.find((b) => !layers.has(b.id))?.id ?? null);
     } catch (e) {
       setPhase("failed");
       setError(e instanceof Error ? e.message : String(e));
@@ -425,7 +432,10 @@ export function DocProvider({ children }: { children: ReactNode }) {
     const cur = docRef.current;
     if (!cur) return;
     snapshot(cur.blocks);
-    const blocks = fn(cur.blocks);
+    // Absorbed shadow layers are part of their parent's shadow, never a batch target: keep them as they were.
+    const layers = shadowLayerIds(cur.blocks);
+    const before = new Map(cur.blocks.map((b) => [b.id, b]));
+    const blocks = fn(cur.blocks).map((b) => (layers.has(b.id) ? before.get(b.id) ?? b : b));
     const next = { ...cur, blocks };
     docRef.current = next;
     setDoc(next);
@@ -434,6 +444,8 @@ export function DocProvider({ children }: { children: ReactNode }) {
 
   // ── multi-selection helpers ───────────────────────────────────────────────
   const toggleSelect = useCallback((id: string) => {
+    const cur = docRef.current;
+    if (cur && shadowLayerIds(cur.blocks).has(id)) return;
     setSelectedIds((ids) => {
       const next = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
       setSelectedId(next.length ? next[next.length - 1] : null);
@@ -444,8 +456,9 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const selectAll = useCallback(() => {
     const cur = docRef.current;
     if (!cur) return;
+    const layers = shadowLayerIds(cur.blocks);
     const ids = cur.blocks
-      .filter((b) => b.page === pageRef.current
+      .filter((b) => b.page === pageRef.current && !layers.has(b.id)
         && !isLockedRole(b.content_role) && !isHiddenRole(b.content_role) && !b.protected)
       .map((b) => b.id);
     setSelectedIds(ids);
@@ -483,7 +496,10 @@ export function DocProvider({ children }: { children: ReactNode }) {
     const rect = clampRect(rawRect, pageW || rawRect.w, pageH || rawRect.h);
     const libFont = fontLibraryRef.current.find((f) => f.valid !== false);
     const srcShadow = src?.kind === "text" && src.shadow?.enabled
-      ? { ...src.shadow, color: { ...src.shadow.color, values: [...src.shadow.color.values] }, source: "manual" as const, confidence: 1 }
+      ? {
+          ...src.shadow, color: { ...src.shadow.color, values: [...src.shadow.color.values] },
+          blur: src.shadow.blur ?? 0, source: "manual" as const, source_detail: null, confidence: 1,
+        }
       : null;
     return {
       id: crypto.randomUUID(),
@@ -570,7 +586,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
     const want = new Set(ids);
     const targets = cur.blocks.filter((b) => want.has(b.id) && shadowable(b));
     if (targets.length === 0) return;
-    if (shadow?.enabled) setLastShadow({ ...shadow, source: "manual", confidence: 1 });
+    if (shadow?.enabled) setLastShadow({ ...shadow, blur: shadow.blur ?? 0, source: "manual", source_detail: null, confidence: 1 });
     if (targets.length === 1) {
       applyFieldEdit(targets[0].id, { shadow });
       return;
@@ -762,7 +778,24 @@ export function DocProvider({ children }: { children: ReactNode }) {
     for (const req of doc.font_requirements ?? []) {
       for (const bid of req.block_ids) reqByBlock.set(bid, req);
     }
-    return doc.blocks.map((b, i) => blockToField(b, doc.pages[b.page], i + 1, reqByBlock.get(b.id)));
+    // Badges number only the blocks drawn on the canvas: absorbed shadow layers get none (0).
+    const layers = shadowLayerIds(doc.blocks);
+    let badge = 0;
+    return doc.blocks.map((b) => {
+      const layer = layers.has(b.id);
+      return blockToField(b, doc.pages[b.page], layer ? 0 : ++badge, reqByBlock.get(b.id), layer);
+    });
+  }, [doc]);
+
+  // A block that became an absorbed shadow layer (or a stale id from before) can't stay selected.
+  useEffect(() => {
+    if (!doc) return;
+    const layers = shadowLayerIds(doc.blocks);
+    if (layers.size === 0) return;
+    const keep = selectedIdsRef.current.filter((id) => !layers.has(id));
+    setSelectedIds((ids) => (ids.some((id) => layers.has(id)) ? ids.filter((id) => !layers.has(id)) : ids));
+    // Fall back to another still-selected block so the inspector doesn't go blank under a highlight.
+    setSelectedId((id) => (id && layers.has(id) ? (keep[keep.length - 1] ?? null) : id));
   }, [doc]);
 
   const fields = useMemo(() => allFields.filter((f) => f.page === page), [allFields, page]);

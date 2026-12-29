@@ -115,9 +115,11 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
   const [showAll, setShowAll] = useState(false);
   const [query, setQuery] = useState("");
   const live = !!doc;
-  // Hide locked art / shadow / decoration from the editable list unless "Show all".
-  const hiddenCount = live ? fields.filter((f) => f.hiddenRole).length : 0;
-  const base = live ? (showAll ? fields : fields.filter((f) => !f.hiddenRole)) : FIELDS;
+  // Hide locked art / shadow / decoration from the editable list unless "Show all". Absorbed shadow
+  // layers are part of their parent's shadow and never listed (roles.isShadowLayer).
+  const listable = fields.filter((f) => !f.shadowLayer);
+  const hiddenCount = live ? listable.filter((f) => f.hiddenRole).length : 0;
+  const base = live ? (showAll ? listable : listable.filter((f) => !f.hiddenRole)) : FIELDS;
   const q = query.trim().toLowerCase();
   const list = q ? base.filter((f) => f.name.toLowerCase().includes(q)) : base;
   const pageLabel = live ? `${list.length} on page ${page + 1}` : CARD.shown;

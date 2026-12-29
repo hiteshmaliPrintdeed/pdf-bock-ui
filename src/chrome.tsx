@@ -64,7 +64,7 @@ export function FileTabBar() {
   const busy = phase === "uploading" || phase === "processing";
 
   const notReady = doc
-    ? allFields.filter((f) => f.issues > 0 || (f.confidence ?? 1) < 0.7).length
+    ? allFields.filter((f) => !f.shadowLayer && (f.issues > 0 || (f.confidence ?? 1) < 0.7)).length
     : CARD.notReady;
 
   const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {

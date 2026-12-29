@@ -1,6 +1,6 @@
 // Right inspector: Field / Clean up / Preview tabs. Field tab reflects the
 // selected block's properties (static).
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode, type PointerEvent as RPointerEvent, type KeyboardEvent as RKeyboardEvent } from "react";
 import {
   Copy, Trash2, Bookmark, Save,
   Upload, Trash, AlignLeft, AlignCenter, AlignRight, AlignJustify, ChevronDown, ChevronRight, Wand2, Eye,
@@ -8,11 +8,13 @@ import {
 } from "lucide-react";
 import { Button, IconButton, Checkbox, Select, Input, SegmentedControl, SectionLabel, Badge, Toggle, cn } from "./ui";
 import { PRESET_GROUPS, type Field } from "./mock";
-import { CONTENT_ROLES, type Rect, type TextShadow } from "./api";
+import { CONTENT_ROLES, type Rect, type TextShadow, type DetectedBlock } from "./api";
 import { ROLE_META } from "./roles";
 import { useDoc, hasShadowSuggestion, shadowable, colorToRgba } from "./store";
 import { FontsTab } from "./fonts";
-import { clampRect, placeRect, ptToIn, inToPt, trimRectPt, type PlaceMode } from "./geometry";
+import {
+  clampRect, placeRect, ptToIn, inToPt, trimRectPt, shadowAngleDistance, shadowOffset, cssBlurRadius, DEFAULT_SHADOW_ANGLE, type PlaceMode,
+} from "./geometry";
 
 function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
@@ -191,11 +193,15 @@ function ShadowReviewButtons({ parentId }: { parentId: string }) {
 }
 
 /** A number input (pt) committed on blur / Enter, like the size-and-position cells. */
-function PtInput({ value, onCommit, title }: { value: number; onCommit: (v: number) => void; title: string }) {
+function PtInput({ value, onCommit, title, step = 0.25, min, max }: {
+  value: number; onCommit: (v: number) => void; title: string; step?: number; min?: number; max?: number;
+}) {
   return (
     <Input
       type="number"
-      step="0.25"
+      step={step}
+      min={min}
+      max={max}
       title={title}
       defaultValue={value}
       key={`${title}-${value}`}
@@ -206,10 +212,111 @@ function PtInput({ value, onCommit, title }: { value: number; onCommit: (v: numb
   );
 }
 
+/** Where a shadow's values came from, for the Shadow section header (null for a manual shadow). */
+function shadowSourceLabel(sh: TextShadow): string | null {
+  if (sh.source_detail === "illustrator") return "From artwork (Illustrator effect)";
+  if (sh.source_detail === "measured") return "From artwork (measured)";
+  if (sh.source_detail === "ops") return "From OnPrintShop block";
+  return sh.source === "detected" ? "Detected from artwork" : null;
+}
+
+/** Compass name of where the light comes from, for the dial's screen-reader text. */
+function lightFrom(angle: number): string {
+  const names = ["right", "top-right", "top", "top-left", "left", "bottom-left", "bottom", "bottom-right"];
+  return names[Math.round((((angle % 360) + 360) % 360) / 45) % 8];
+}
+
+/**
+ * Small circular light-angle dial (Adobe convention: 0° = light from the right, counter-clockwise, so
+ * 135° is light from the top-left). The line points at the light; the shadow falls the other way.
+ * Drag to turn (Shift snaps to 15°), arrow keys step 1° (Shift: 15°).
+ */
+function AngleDial({ angle, onTurn, onRelease }: {
+  angle: number; onTurn: (a: number) => void; onRelease: () => void;
+}) {
+  const ref = useRef<SVGSVGElement>(null);
+  const dragging = useRef(false);
+  const norm = (a: number) => ((Math.round(a) % 360) + 360) % 360;
+  const at = (e: RPointerEvent, snap: boolean): number | null => {
+    const r = ref.current?.getBoundingClientRect();
+    if (!r) return null;
+    const dx = e.clientX - (r.left + r.width / 2);
+    const dy = (r.top + r.height / 2) - e.clientY;
+    if (dx === 0 && dy === 0) return null;
+    const a = (Math.atan2(dy, dx) * 180) / Math.PI;
+    return norm(snap ? Math.round(a / 15) * 15 : a);
+  };
+  const down = (e: RPointerEvent<SVGSVGElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    dragging.current = true;
+    const a = at(e, e.shiftKey);
+    if (a != null) onTurn(a);
+  };
+  const moveTo = (e: RPointerEvent<SVGSVGElement>) => {
+    if (!dragging.current) return;
+    const a = at(e, e.shiftKey);
+    if (a != null) onTurn(a);
+  };
+  const up = (e: RPointerEvent<SVGSVGElement>) => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    onRelease();
+  };
+  const key = (e: RKeyboardEvent<SVGSVGElement>) => {
+    const step = e.shiftKey ? 15 : 1;
+    const d = e.key === "ArrowUp" || e.key === "ArrowRight" ? step : e.key === "ArrowDown" || e.key === "ArrowLeft" ? -step : 0;
+    if (!d) return;
+    // Keep the arrow keys for the dial: without this the canvas's window-level nudge also moves the block.
+    e.preventDefault();
+    e.stopPropagation();
+    onTurn(norm(angle + d));
+  };
+  const C = 18;
+  const R = 15;
+  const t = (angle * Math.PI) / 180;
+  const lx = C + R * Math.cos(t);
+  const ly = C - R * Math.sin(t);
+  return (
+    <svg
+      ref={ref}
+      width={C * 2}
+      height={C * 2}
+      viewBox={`0 0 ${C * 2} ${C * 2}`}
+      role="slider"
+      tabIndex={0}
+      aria-label="Shadow light angle"
+      aria-valuemin={0}
+      aria-valuemax={359}
+      aria-valuenow={Math.round(angle)}
+      aria-valuetext={`${Math.round(angle)}°, light from the ${lightFrom(angle)}`}
+      onPointerDown={down}
+      onPointerMove={moveTo}
+      onPointerUp={up}
+      onPointerCancel={up}
+      onLostPointerCapture={() => { if (dragging.current) { dragging.current = false; onRelease(); } }}
+      onKeyDown={key}
+      onKeyUp={(e) => { if (e.key.startsWith("Arrow")) { e.stopPropagation(); onRelease(); } }}
+      className="shrink-0 cursor-pointer touch-none rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+    >
+      <circle cx={C} cy={C} r={C - 1} fill="#fff" stroke="var(--border)" />
+      <line x1={C} y1={C} x2={lx} y2={ly} stroke="var(--accent)" strokeWidth={2} strokeLinecap="round" />
+      <circle cx={C} cy={C} r={2} fill="var(--accent)" />
+      <circle cx={lx} cy={ly} r={3} fill="var(--accent)" />
+    </svg>
+  );
+}
+
 /** Shadow controls for a text block, the possible-shadow review, and the batch apply. */
 function ShadowSection({ field }: { field: Field }) {
-  const { doc, applyShadow, lastShadow, selectedIds } = useDoc();
+  const { doc, applyShadow, lastShadow, selectedIds, updateField, commitGeometry } = useDoc();
   const [draftOpacity, setDraftOpacity] = useState<number | null>(null);
+  // While the dial turns, the shadow moves live on the canvas; one release = one undo entry.
+  const [dialDrag, setDialDrag] = useState<{ before: DetectedBlock[]; angle: number; distance: number } | null>(null);
+  // The angle a zero-distance shadow keeps (an offset of 0,0 has no direction of its own).
+  const [restAngle, setRestAngle] = useState(DEFAULT_SHADOW_ANGLE);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const block = doc?.blocks.find((b) => b.id === field.id);
   if (!doc || !block) return null;
   const box = "flex flex-col gap-2 rounded-[var(--radius-card)] border border-[var(--border-hair)] bg-[var(--surface-2)] p-2.5";
@@ -237,7 +344,10 @@ function ShadowSection({ field }: { field: Field }) {
     <Button
       variant="subtle"
       size="sm"
-      onClick={() => applyShadow(multi.map((b) => b.id), sh?.enabled ? sh : { ...lastShadow, enabled: true })}
+      onClick={() => applyShadow(
+        multi.map((b) => b.id),
+        sh?.enabled ? { ...sh, blur: sh.blur ?? 0 } : { ...lastShadow, enabled: true },
+      )}
     >
       <Blend size={13} /> Apply shadow to {multi.length} selected
     </Button>
@@ -251,7 +361,7 @@ function ShadowSection({ field }: { field: Field }) {
         <div className="rounded-[var(--radius-control)] bg-white border border-[var(--border-soft)] px-2 py-1.5 truncate text-[15px] font-semibold"
           style={{
             color: field.color ?? "#1f2937",
-            textShadow: `${sh.offset_x * pxPerPt}px ${sh.offset_y * pxPerPt}px 0 ${colorToRgba(sh.color, sh.opacity)}`,
+            textShadow: `${sh.offset_x * pxPerPt}px ${sh.offset_y * pxPerPt}px ${cssBlurRadius(sh.blur) * pxPerPt}px ${colorToRgba(sh.color, sh.opacity)}`,
           }}
         >{field.value || field.name}</div>
         <div className="text-[12px] text-[#8a6316]">
@@ -274,6 +384,30 @@ function ShadowSection({ field }: { field: Field }) {
     if (draftOpacity != null && sh && draftOpacity !== sh.opacity) set({ opacity: draftOpacity });
     setDraftOpacity(null);
   };
+  // Angle / distance are a view of the stored offsets (geometry.shadowAngleDistance), never stored.
+  const polar = sh ? shadowAngleDistance(sh.offset_x, sh.offset_y, restAngle) : { angle: restAngle, distance: 0 };
+  const angle = dialDrag?.angle ?? polar.angle;
+  // Unrounded distance, so turning the angle never coarsens a measured offset.
+  const exactDistance = sh ? Math.hypot(sh.offset_x, sh.offset_y) : 0;
+  const setPolar = (a: number, d: number) => {
+    setRestAngle(a);
+    const { dx, dy } = shadowOffset(a, d);
+    if (sh && (dx !== sh.offset_x || dy !== sh.offset_y)) set({ offset_x: dx, offset_y: dy });
+  };
+  const turnDial = (a: number) => {
+    setRestAngle(a);
+    if (!sh || polar.distance === 0) return; // no offset to turn; the angle is kept for the next distance
+    // Hold the distance from the press so rounding the offsets on every move can't make it creep.
+    const distance = dialDrag?.distance ?? exactDistance;
+    setDialDrag({ before: dialDrag?.before ?? doc.blocks, angle: a, distance });
+    const { dx, dy } = shadowOffset(a, distance);
+    updateField(block.id, { shadow: { ...sh, offset_x: dx, offset_y: dy } });
+  };
+  const releaseDial = () => {
+    if (dialDrag) commitGeometry(dialDrag.before);
+    setDialDrag(null);
+  };
+  const sourceLabel = sh ? shadowSourceLabel(sh) : null;
   const warning = `Shadow opacity on "${block.name}" is approximate over a non-uniform background`;
   const hasWarning = (doc.warnings ?? []).includes(warning);
 
@@ -281,7 +415,7 @@ function ShadowSection({ field }: { field: Field }) {
     <div className={box}>
       <div className="flex items-center gap-2">
         <SectionLabel>Shadow</SectionLabel>
-        {sh?.source === "detected" ? <Badge tone="accent">Detected from artwork</Badge> : null}
+        {sourceLabel ? <Badge tone="accent">{sourceLabel}</Badge> : null}
         <Toggle
           className="ml-auto"
           on={enabled}
@@ -305,16 +439,29 @@ function ShadowSection({ field }: { field: Field }) {
               style={{ fontFamily: "var(--mono)" }}
             />
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">X offset (pt)</span>
-              <PtInput title="X offset" value={sh.offset_x} onCommit={(v) => set({ offset_x: v })} />
+          <div className="flex items-end gap-2">
+            <AngleDial angle={angle} onTurn={turnDial} onRelease={releaseDial} />
+            <label className="flex flex-col gap-1 flex-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">Angle (°)</span>
+              <PtInput
+                title="Light angle"
+                step={1}
+                min={0}
+                max={359}
+                value={angle}
+                onCommit={(v) => setPolar(((Math.round(v * 10) / 10 % 360) + 360) % 360, exactDistance)}
+              />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">Y offset (pt)</span>
-              <PtInput title="Y offset" value={sh.offset_y} onCommit={(v) => set({ offset_y: v })} />
+            <label className="flex flex-col gap-1 flex-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">Distance (pt)</span>
+              <PtInput title="Distance" step={0.1} min={0} value={polar.distance} onCommit={(v) => setPolar(angle, Math.max(0, v))} />
             </label>
           </div>
+          <label className="flex flex-col gap-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">Blur (pt)</span>
+            <PtInput title="Blur" step={0.1} min={0} value={sh.blur ?? 0} onCommit={(v) => set({ blur: Math.max(0, v) })} />
+            <span className="text-[11px] text-[var(--faint)]">Blur shows in the editor; OnPrintShop prints the shadow sharp.</span>
+          </label>
           <label className="flex flex-col gap-1">
             <span className="flex items-center text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">
               Opacity <span className="ml-auto tabular-nums normal-case">{Math.round(opacity * 100)}%</span>
@@ -335,6 +482,23 @@ function ShadowSection({ field }: { field: Field }) {
           <div className="text-[11px] text-[var(--faint)] leading-snug">
             The printed shadow is one solid color mixed with the background behind it, so its opacity is
             approximate — over photos or gradients it will not vary like this preview.
+          </div>
+          <div className="border-t border-[var(--border-hair)]">
+            <button onClick={() => setAdvancedOpen((v) => !v)} className="flex items-center gap-2 h-8 px-1 w-full text-[var(--muted)]">
+              {advancedOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />} <span className="font-semibold text-[12px]">Advanced</span>
+            </button>
+            {advancedOpen && (
+              <div className="grid grid-cols-2 gap-2 pb-1">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">X offset (pt)</span>
+                  <PtInput title="X offset" value={sh.offset_x} onCommit={(v) => set({ offset_x: v })} />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">Y offset (pt)</span>
+                  <PtInput title="Y offset" value={sh.offset_y} onCommit={(v) => set({ offset_y: v })} />
+                </label>
+              </div>
+            )}
           </div>
           {hasWarning ? (
             <div className="flex items-start gap-1.5 rounded-[var(--radius-control)] border border-[#f0dcae] bg-[#fdf3e2] p-2 text-[12px] text-[#8a6316]">
@@ -508,7 +672,7 @@ function FieldTab({ field }: { field: Field }) {
         </Labeled>
       </div>
 
-      {live ? <ShadowSection field={field} /> : null}
+      {live ? <ShadowSection key={field.id} field={field} /> : null}
 
       <Labeled label="Align">
         <SegmentedControl

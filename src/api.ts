@@ -87,6 +87,10 @@ export interface TextShadow {
   opacity: number; // 0..1 (approximated in the opaque OPS shadow)
   source: "detected" | "manual";
   confidence: number; // < 0.8 ⇒ a disabled suggestion awaiting review
+  /** Softness in pt; editor preview only (OPS prints the shadow sharp). Missing on older documents ⇒ 0. */
+  blur?: number;
+  /** Where a detected shadow's values came from. */
+  source_detail?: "illustrator" | "measured" | "ops" | null;
 }
 
 /** Turn a backend Color (0..1 channels) into a CSS color string. */

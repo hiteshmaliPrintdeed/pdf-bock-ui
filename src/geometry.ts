@@ -75,6 +75,45 @@ export function placeRect(r: Rect, pageW: number, pageH: number, marginIn: numbe
   }
 }
 
+/**
+ * A shadow's `blur` is Illustrator's blur, a Gaussian σ in pt (the backend measures it the same way).
+ * CSS `text-shadow` blur radius is about 2σ, so the editor preview doubles it to look like the artwork.
+ */
+export function cssBlurRadius(blur: number | null | undefined): number {
+  return Math.max(0, blur ?? 0) * 2;
+}
+
+/** Light-source angle a new shadow falls at when its offset gives none (light from top-left). */
+export const DEFAULT_SHADOW_ANGLE = 135;
+
+const round2 = (v: number): number => Math.round(v * 100) / 100;
+
+/**
+ * Shadow offset (pt, +x right, +y down) → Adobe-style light-source angle (°, [0,360), 0.1° steps) and
+ * distance (pt, 0.01 steps). The shadow falls away from the light: dx = −d·cosθ, dy = d·sinθ, so 135°
+ * (light from top-left) is a shadow down-right and 90° straight down. A zero offset has no direction,
+ * so it keeps `prevAngle` (or the default).
+ */
+export function shadowAngleDistance(dx: number, dy: number, prevAngle = DEFAULT_SHADOW_ANGLE): { angle: number; distance: number } {
+  const distance = round2(Math.hypot(dx, dy));
+  if (distance === 0) return { angle: prevAngle, distance: 0 };
+  const deg = (Math.atan2(dy, -dx) * 180) / Math.PI;
+  const angle = Math.round((((deg % 360) + 360) % 360) * 10) / 10;
+  return { angle: angle === 360 ? 0 : angle, distance };
+}
+
+const round4 = (v: number): number => Math.round(v * 10000) / 10000;
+
+/**
+ * Light-source angle (°) + distance (pt) → shadow offset in pt, inverse of shadowAngleDistance. Kept at
+ * 4 dp (finer than any display) so an angle edit doesn't coarsen a measured offset.
+ */
+export function shadowOffset(angle: number, distance: number): { dx: number; dy: number } {
+  const t = (angle * Math.PI) / 180;
+  const d = Math.max(0, distance);
+  return { dx: round4(-d * Math.cos(t)) || 0, dy: round4(d * Math.sin(t)) || 0 };
+}
+
 /** inches (2-dp) ⇄ points, for the numeric size/position inputs. */
 export const ptToIn = (pt: number): number => Math.round((pt / PT_PER_IN) * 100) / 100;
 export const inToPt = (inches: number): number => inches * PT_PER_IN;

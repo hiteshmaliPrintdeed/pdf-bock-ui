@@ -13,10 +13,10 @@ import {
 } from "lucide-react";
 import { IconButton, Select, cn } from "./ui";
 import { FIELDS, CARD, type Field } from "./mock";
-import { ROLE_LEGEND, isLockedRole } from "./roles";
+import { ROLE_LEGEND, isLockedRole, shadowLayerIds } from "./roles";
 import { useDoc, hasShadowSuggestion } from "./store";
 import { API_BASE, type PreviewVariant, type Rect, type DetectedBlock, type PageBox } from "./api";
-import { clampRect, safeRect, placeRect, trimRectPt, bleedPt, PT_PER_IN, MIN_DIM_PT } from "./geometry";
+import { clampRect, safeRect, placeRect, trimRectPt, bleedPt, cssBlurRadius, PT_PER_IN, MIN_DIM_PT } from "./geometry";
 import { StartChoices } from "./newdoc";
 
 const ZOOM_MIN = 0.25;
@@ -212,11 +212,12 @@ function FloatingFieldToolbar({ field, pageW, pageH, trim }: { field: Field; pag
 function MultiAlignBar({ pageW, pageH }: { pageW: number; pageH: number }) {
   const { doc, selectedIds, applyBatchEdit } = useDoc();
   if (!doc) return null;
-  const ids = new Set(selectedIds);
+  const layers = shadowLayerIds(doc.blocks);
+  const ids = new Set(selectedIds.filter((id) => !layers.has(id)));
   const movable = (b: DetectedBlock) => ids.has(b.id) && !isLockedRole(b.content_role) && !b.protected;
 
   const setTextAlign = (align: DetectedBlock["align"]) =>
-    applyBatchEdit((bs) => bs.map((b) => (ids.has(b.id) && !isLockedRole(b.content_role) && !b.protected ? { ...b, align } : b)));
+    applyBatchEdit((bs) => bs.map((b) => (movable(b) ? { ...b, align } : b)));
 
   const arrange = (fn: (b: DetectedBlock, sel: DetectedBlock[]) => Rect) =>
     applyBatchEdit((bs) => {
@@ -314,9 +315,9 @@ function OverlayText({ field, scale }: { field: Field; scale: number }) {
           fontSize: `${fontPx}px`,
           color: field.color ?? "#1f2937",
           textAlign: align,
-          // Hard-edged, like the PDFlib shadow the export writes; offsets are pt, scaled to px.
+          // Offsets and blur are pt, scaled to px. Blur is preview only: the PDFlib export prints it sharp.
           textShadow: field.shadow?.enabled
-            ? `${field.shadow.offsetX * scale}px ${field.shadow.offsetY * scale}px 0 ${field.shadow.rgba}`
+            ? `${field.shadow.offsetX * scale}px ${field.shadow.offsetY * scale}px ${cssBlurRadius(field.shadow.blur) * scale}px ${field.shadow.rgba}`
             : undefined,
           transform: shrink !== 1 ? `scaleX(${shrink})` : undefined,
           transformOrigin: origin,
@@ -382,8 +383,9 @@ function FieldOverlay({
     // locked/protected members). Captured at press so one release = one undo entry.
     let group: { id: string; startRect: Rect }[] | undefined;
     if (mode === "move" && inGroup) {
+      const layers = shadowLayerIds(doc.blocks);
       group = doc.blocks
-        .filter((b) => selectedIds.includes(b.id) && !isLockedRole(b.content_role) && !b.protected)
+        .filter((b) => selectedIds.includes(b.id) && !layers.has(b.id) && !isLockedRole(b.content_role) && !b.protected)
         .map((b) => ({ id: b.id, startRect: { ...b.rect } }));
     }
     gestureRef.current = {
@@ -623,7 +625,8 @@ function PageCard({ pageIndex }: { pageIndex: number }) {
   }, []);
 
   const scale = cardPx.h / pageH; // px per pt, for overlay text sizing
-  const fields = allFields.filter((f) => f.page === pageIndex);
+  // Absorbed shadow layers (roles.isShadowLayer) belong to their parent's shadow: no overlay, badge or hit target.
+  const fields = allFields.filter((f) => f.page === pageIndex && !f.shadowLayer);
   const widthStyle = { width: `min(${Math.round(640 * zoom)}px, ${Math.round(78 * zoom)}%)` };
 
   return (
@@ -687,7 +690,8 @@ export function CanvasStage() {
     if (!selectedId || !doc) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (e.defaultPrevented) return;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable || t.closest?.('[role="slider"]'))) return;
       const map: Record<string, [number, number]> = {
         ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
       };

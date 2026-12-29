@@ -53,6 +53,27 @@ export function isHiddenRole(role: ContentRole): boolean {
   );
 }
 
+/** The fields of a block that decide whether it is an absorbed shadow layer. */
+export type ShadowLayerProbe = Pick<DetectedBlock, "content_role" | "shadow_of" | "review_reasons">;
+
+/**
+ * True only for a CONFIRMED absorbed shadow layer: a `text_shadow` (or `shadow_of`) block that is not a
+ * pending `possible_shadow` candidate. Such a layer is erased from the artwork and lives on as its
+ * parent's shadow property, so it is never a block of its own — even after staff turn that shadow off
+ * or delete the parent (showing it again would bring back a stray, non-exported "Picture" box).
+ * A Medium candidate (`possible_shadow`) stays a visible, selectable block until staff resolve it;
+ * "Keep as artwork" clears `shadow_of`, which makes it an ordinary block again.
+ */
+export function isShadowLayer(b: ShadowLayerProbe): boolean {
+  if (b.content_role !== "text_shadow" && !b.shadow_of) return false;
+  return !(b.review_reasons ?? []).includes("possible_shadow");
+}
+
+/** Ids of every confirmed shadow layer in `blocks` (see isShadowLayer). */
+export function shadowLayerIds(blocks: (ShadowLayerProbe & Pick<DetectedBlock, "id">)[]): Set<string> {
+  return new Set(blocks.filter(isShadowLayer).map((b) => b.id));
+}
+
 /** True when the source cleanup/repair failed for this block. */
 export function cleanupFailed(b: Pick<DetectedBlock, "cleanup">): boolean {
   return b.cleanup === "flag";

@@ -62,6 +62,8 @@ export interface Field {
   shadow?: FieldShadow | null;
   /** on a shadow copy block: the parent text block's id */
   shadowOf?: string | null;
+  /** a confirmed absorbed shadow layer (roles.isShadowLayer): no overlay, badge or selection */
+  shadowLayer?: boolean;
 }
 
 /** A text block's shadow, ready to paint: offsets in PDF points (multiply by px-per-pt). */
@@ -74,7 +76,11 @@ export interface FieldShadow {
   offsetX: number;
   offsetY: number;
   opacity: number;
+  /** softness in pt (0 on older documents); editor preview only */
+  blur: number;
   source: "detected" | "manual";
+  /** where a detected shadow's values came from */
+  sourceDetail: "illustrator" | "measured" | "ops" | null;
   confidence: number;
 }
 
