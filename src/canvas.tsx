@@ -36,7 +36,7 @@ function CanvasToolbar() {
   const safeValue = safeMarginIn == null ? "off" : String(safeMarginIn);
 
   return (
-    <div className="flex items-center gap-1 h-9 px-2 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-card)]">
+    <div className="flex flex-wrap items-center justify-center gap-1 min-h-9 py-1 px-2 max-w-full bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-card)]">
       <IconButton title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={undo}><Undo2 size={16} /></IconButton>
       <IconButton title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={redo}><Redo2 size={16} /></IconButton>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
@@ -133,18 +133,14 @@ function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: nu
     if (!field.rectPt) return;
     applyFieldEdit(field.id, { rect: placeRect(field.rectPt, pageW, pageH, safeMarginIn, "fill") });
   };
-  // Flip below the block when it sits high on the page, so the bar never covers the blocks stacked
-  // above a top-row field (and never renders off the top of the page). Threshold ~14% of page height.
-  const below = (field.box?.y ?? 50) <= 14;
   return (
     <div
       // Stop the press from reaching the overlay's drag `begin` (preventDefault + pointer capture there
       // would otherwise swallow this control's click, so the font/size/align buttons never fired).
+      // Rendered by PageCard, anchored in the reserved band above the page (like the multi-align bar),
+      // so it never overlaps the editor blocks or artwork.
       onPointerDown={(e) => e.stopPropagation()}
-      className={cn(
-        "absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-0.5 h-9 px-1.5 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-float)] whitespace-nowrap",
-        below ? "top-full mt-2" : "-top-11",
-      )}
+      className="absolute -top-11 left-1/2 -translate-x-1/2 z-20 flex items-center gap-0.5 h-9 px-1.5 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-float)] whitespace-nowrap"
     >
       <div className="flex items-center gap-1 pl-1" title="Font">
         <TypeIcon size={13} className="text-[var(--muted)] shrink-0" />
@@ -454,20 +450,15 @@ function FieldOverlay({
           <AlertTriangle size={10} />
         </span>
       )}
-      {soloTools && !locked && (
-        <>
-          {HANDLES.map((h) => (
-            <span
-              key={h.key}
-              onPointerDown={(e) => begin(e, "resize", h.dir)}
-              {...handlers}
-              className={cn("absolute h-2.5 w-2.5 bg-white rounded-[1px] touch-none", h.cls)}
-              style={{ border: `1px solid ${color}`, cursor: h.cursor }}
-            />
-          ))}
-          <FloatingFieldToolbar field={field} pageW={pageW} pageH={pageH} />
-        </>
-      )}
+      {soloTools && !locked && HANDLES.map((h) => (
+        <span
+          key={h.key}
+          onPointerDown={(e) => begin(e, "resize", h.dir)}
+          {...handlers}
+          className={cn("absolute h-2.5 w-2.5 bg-white rounded-[1px] touch-none", h.cls)}
+          style={{ border: `1px solid ${color}`, cursor: h.cursor }}
+        />
+      ))}
     </div>
   );
 }
@@ -583,9 +574,14 @@ function PageCard({ pageIndex }: { pageIndex: number }) {
           showText={textBackdrop ? (!!f.exported && f.kind !== "image") : selectedIds.includes(f.id)}
         />
       ))}
-      {showOverlays && fields.filter((f) => selectedIds.includes(f.id)).length >= 2 && (
-        <MultiAlignBar pageW={pageW} pageH={pageH} />
-      )}
+      {showOverlays && (() => {
+        const sel = fields.filter((f) => selectedIds.includes(f.id));
+        if (sel.length >= 2) return <MultiAlignBar pageW={pageW} pageH={pageH} />;
+        // Single selection: show the field toolbar in the reserved band above the page (anchored to the
+        // card, like the align bar) so it never overlaps the editor blocks. Locked blocks get no toolbar.
+        const f = sel.find((x) => x.id === selectedId) ?? sel[0];
+        return f && !f.locked ? <FloatingFieldToolbar field={f} pageW={pageW} pageH={pageH} /> : null;
+      })()}
       {building && (
         <span className="absolute left-2 top-2 z-30 inline-flex items-center gap-1.5 h-6 px-2 rounded-full bg-black/70 text-white text-[11px] font-semibold pointer-events-none">
           <Loader2 size={12} className="animate-spin" /> Updating preview…

@@ -11,7 +11,23 @@ import {
 import { useDoc } from "./store";
 import {
   ArrowRightCircle, Share2, Send, FileSpreadsheet, Ruler, GitCompare, BadgeCheck, Download,
+  PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
 } from "lucide-react";
+
+/* Thin always-visible strip that hides/shows the adjacent side panel. */
+function Collapser({ open, onClick, side }: { open: boolean; onClick: () => void; side: "left" | "right" }) {
+  const Icon = side === "left" ? (open ? PanelLeftClose : PanelLeftOpen) : (open ? PanelRightClose : PanelRightOpen);
+  return (
+    <button
+      onClick={onClick}
+      title={open ? "Hide panel" : "Show panel"}
+      aria-label={open ? "Hide panel" : "Show panel"}
+      className="shrink-0 w-5 flex items-center justify-center bg-[var(--surface-2)] border-x border-[var(--border)] text-[var(--muted)] hover:bg-black/5"
+    >
+      <Icon size={15} />
+    </button>
+  );
+}
 
 /* ── Right rails for the non-Fields sections ──────────────────────────── */
 function RailHead({ title, count }: { title: string; count?: number | string }) {
@@ -163,6 +179,8 @@ function VersionsRail() {
 /* ── App shell ────────────────────────────────────────────────────────── */
 export function App() {
   const [section, setSection] = useState<SectionId>("fields");
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
   const { doc, allFields, selectedId, setSelectedId } = useDoc();
   const list = doc ? allFields : FIELDS;
   const selectedField = list.find((f) => f.id === selectedId) ?? null;
@@ -187,18 +205,22 @@ export function App() {
       <FileTabBar />
       <div className="flex-1 min-h-0 flex">
         <IconRail />
-        {/* left column: section tabs + panel */}
-        <div className="w-[380px] shrink-0 flex flex-col border-r border-[var(--border)] bg-white">
-          <SectionTabs active={section} onChange={setSection} />
-          <div className="flex-1 min-h-0">{leftPanel}</div>
-        </div>
+        {/* left column: section tabs + panel (collapsible) */}
+        {leftOpen && (
+          <div className="w-[380px] shrink-0 flex flex-col border-r border-[var(--border)] bg-white">
+            <SectionTabs active={section} onChange={setSection} />
+            <div className="flex-1 min-h-0">{leftPanel}</div>
+          </div>
+        )}
+        <Collapser side="left" open={leftOpen} onClick={() => setLeftOpen((v) => !v)} />
         {/* center */}
         <div className="flex-1 min-w-0 flex flex-col bg-[var(--bg-app)]">
           <CanvasStage />
           <CanvasFooter />
         </div>
-        {/* right */}
-        {rightRail}
+        {/* right (collapsible) */}
+        <Collapser side="right" open={rightOpen} onClick={() => setRightOpen((v) => !v)} />
+        {rightOpen && rightRail}
       </div>
       <Compare />
     </div>
