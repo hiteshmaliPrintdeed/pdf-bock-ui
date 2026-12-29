@@ -73,6 +73,20 @@ export interface DetectedBlock {
   role_overridden: boolean;
   requires_review: boolean;
   review_reasons: string[];
+  // ── text shadow (mirror contracts.TextShadow; absent on older documents) ──
+  shadow?: TextShadow | null;
+  shadow_of?: string | null; // on a text_shadow block: the parent text block's id
+}
+
+/** Drop shadow under a text block's text. Offsets in PDF points, +x right, +y down. */
+export interface TextShadow {
+  enabled: boolean;
+  color: Color;
+  offset_x: number;
+  offset_y: number;
+  opacity: number; // 0..1 (approximated in the opaque OPS shadow)
+  source: "detected" | "manual";
+  confidence: number; // < 0.8 ⇒ a disabled suggestion awaiting review
 }
 
 /** Turn a backend Color (0..1 channels) into a CSS color string. */
@@ -105,6 +119,10 @@ export interface PageBox {
   page: number;
   width_pt: number;
   height_pt: number;
+  // PDF boxes, [llx, lly, urx, ury] bottom-left origin (absent in mock mode / older responses)
+  media?: number[] | null;
+  trim?: number[] | null;
+  bleed?: number[] | null;
 }
 
 /**
@@ -136,6 +154,7 @@ export interface DocumentView {
   id: string;
   filename: string;
   kind: "pdf" | "ai" | "idml";
+  origin?: "upload" | "scratch";
   status: "uploaded" | "ingesting" | "detecting" | "ready" | "failed";
   page_count: number;
   pages: PageBox[];
@@ -223,6 +242,20 @@ export async function uploadDocument(file: File): Promise<string> {
   return created.document_id;
 }
 
+/** A blank document's setup. Width/height are the TRIM size; the server adds `bleed_pt` on every side. */
+export interface BlankDocumentSpec {
+  name: string;      // 1–80 chars
+  width_pt: number;  // 36–3600
+  height_pt: number; // 36–3600
+  pages: number;     // 1–20
+  bleed_pt: number;  // 0–36
+}
+
+/** Create a blank (scratch) document. The server enqueues normal processing; poll with waitForDocument. */
+export function createBlankDocument(spec: BlankDocumentSpec): Promise<DocumentView> {
+  return jpost<DocumentView>("/documents/blank", spec);
+}
+
 export function getDocument(id: string): Promise<DocumentView> {
   return jget<DocumentView>(`/documents/${id}`);
 }
@@ -267,6 +300,19 @@ export function reclassifyBlock(
 /** Reset a block back to its detected_role. Returns the updated document. */
 export function resetBlock(docId: string, blockId: string): Promise<DocumentView> {
   return jpost<DocumentView>(`/documents/${docId}/blocks/${blockId}/reset`);
+}
+
+/**
+ * Resolve a possible-shadow suggestion on a text block (`blockId` is the PARENT holding the suggestion):
+ * "attach" promotes it to a real shadow (the copy becomes text_shadow and is erased by cleanup),
+ * "dismiss" keeps the copy as artwork. Returns the updated document.
+ */
+export function resolveShadowSuggestion(
+  docId: string,
+  blockId: string,
+  action: "attach" | "dismiss",
+): Promise<DocumentView> {
+  return jpost<DocumentView>(`/documents/${docId}/blocks/${blockId}/shadow`, { action });
 }
 
 /* ── preview ───────────────────────────────────────────────────────────── */

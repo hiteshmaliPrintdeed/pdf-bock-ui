@@ -58,6 +58,24 @@ export interface Field {
   // ── font readiness for this block (live mode only; from font_requirements) ──
   fontStatus?: "satisfied" | "missing" | "invalid";
   fontReasons?: string[];
+  // ── text shadow (live mode only) ──
+  shadow?: FieldShadow | null;
+  /** on a shadow copy block: the parent text block's id */
+  shadowOf?: string | null;
+}
+
+/** A text block's shadow, ready to paint: offsets in PDF points (multiply by px-per-pt). */
+export interface FieldShadow {
+  enabled: boolean;
+  /** opaque CSS color of the shadow */
+  color: string;
+  /** CSS color with the opacity applied (rgba) */
+  rgba: string;
+  offsetX: number;
+  offsetY: number;
+  opacity: number;
+  source: "detected" | "manual";
+  confidence: number;
 }
 
 export const FIELDS: Field[] = [

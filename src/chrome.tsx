@@ -1,5 +1,5 @@
 // Global chrome: top app bar, file tab bar, left tool rail, section tabs.
-import { useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
   Stamp, FileText, Store, Settings2, ChevronsUpDown, ChevronDown, Plus, Folder,
   Undo2, Redo2, Clock, ClipboardCheck, ScanEye, Download, MousePointer2,
@@ -8,6 +8,7 @@ import {
 import { Button, IconButton, cn } from "./ui";
 import { SECTIONS, CARD, type SectionId } from "./mock";
 import { useDoc } from "./store";
+import { StartMenu, NewDocumentDialog } from "./newdoc";
 
 function GraphXLogo() {
   return (
@@ -56,6 +57,10 @@ export function TopBar() {
 export function FileTabBar() {
   const { doc, phase, allFields, upload, doExport, exportPhase, exportUrl, setCompareOpen, undo, redo, canUndo, canRedo } = useDoc();
   const fileRef = useRef<HTMLInputElement>(null);
+  // Which button's start menu (Start from scratch / Upload a file) is open, if any.
+  const [menu, setMenu] = useState<"plus" | "open" | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const pickFile = useCallback(() => fileRef.current?.click(), []);
   const busy = phase === "uploading" || phase === "processing";
 
   const notReady = doc
@@ -84,10 +89,16 @@ export function FileTabBar() {
         <FileText size={14} className="text-[var(--accent)] shrink-0" />
         <span className="font-semibold text-[12.5px] truncate">{doc?.filename ?? CARD.file}</span>
       </div>
-      <IconButton title="Open a file" onClick={() => fileRef.current?.click()}><Plus size={16} /></IconButton>
+      <div className="relative">
+        <IconButton title="New document" active={menu === "plus"} onClick={() => setMenu(menu === "plus" ? null : "plus")}><Plus size={16} /></IconButton>
+        <StartMenu open={menu === "plus"} onClose={closeMenu} onUpload={pickFile} />
+      </div>
 
       <div className="mx-1 h-5 w-px bg-[var(--border-soft)]" />
-      <Button variant="ghost" size="sm" onClick={() => fileRef.current?.click()}><Folder size={15} /> Open</Button>
+      <div className="relative">
+        <Button variant="ghost" size="sm" onClick={() => setMenu(menu === "open" ? null : "open")}><Folder size={15} /> Open</Button>
+        <StartMenu open={menu === "open"} onClose={closeMenu} onUpload={pickFile} />
+      </div>
       <IconButton title="Undo" disabled={!canUndo} onClick={undo}><Undo2 size={15} /></IconButton>
       <IconButton title="Redo" disabled={!canRedo} onClick={redo}><Redo2 size={15} /></IconButton>
 
@@ -121,6 +132,7 @@ export function FileTabBar() {
           {exporting ? "Generating…" : "Generate"}
         </Button>
       </div>
+      <NewDocumentDialog />
     </div>
   );
 }

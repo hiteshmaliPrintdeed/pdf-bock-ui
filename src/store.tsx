@@ -6,14 +6,72 @@ import {
 } from "react";
 import {
   uploadDocument, waitForDocument, getDocument, saveBlocks, startExport, waitForExport,
-  reclassifyBlock, resetBlock, colorToCss,
+  reclassifyBlock, resetBlock, colorToCss, createBlankDocument, resolveShadowSuggestion,
   resolveFonts as apiResolveFonts, assignFont as apiAssignFont, createFont, registerFont, listFonts,
   type DocumentView, type DetectedBlock, type BlockRolePatch, type ExportBlockedPayload,
-  type FontRequirement, type FontAsset, type PreviewVariant,
+  type FontRequirement, type FontAsset, type PreviewVariant, type BlankDocumentSpec,
+  type TextShadow, type PageBox, type Color,
 } from "./api";
 import { ROLE_META, blockPaint, isLockedRole, isHiddenRole } from "./roles";
-import { clampRect, MIN_DIM_PT } from "./geometry";
-import type { Field } from "./mock";
+import { clampRect, safeRect, trimRectPt, MIN_DIM_PT } from "./geometry";
+import type { Field, FieldShadow } from "./mock";
+
+/** Shadow a block gets when none was set before: black, 1pt right/down, 50% opacity. */
+export const DEFAULT_SHADOW: TextShadow = {
+  enabled: true,
+  color: { space: "rgb", values: [0, 0, 0] },
+  offset_x: 1,
+  offset_y: 1,
+  opacity: 0.5,
+  source: "manual",
+  confidence: 1,
+};
+
+/** CSS rgba() for a backend color with an alpha applied. */
+export function colorToRgba(c: Color | null | undefined, alpha: number): string {
+  const css = colorToCss(c);
+  const a = Math.max(0, Math.min(1, alpha));
+  const m = css.match(/rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i);
+  if (m) return `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${a})`;
+  const n = parseInt(css.slice(1), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+
+function shadowToField(s: TextShadow | null | undefined): FieldShadow | null {
+  if (!s) return null;
+  return {
+    enabled: s.enabled,
+    color: colorToCss(s.color),
+    rgba: colorToRgba(s.color, s.opacity),
+    offsetX: s.offset_x,
+    offsetY: s.offset_y,
+    opacity: s.opacity,
+    source: s.source,
+    confidence: s.confidence,
+  };
+}
+
+/** True when `b` holds an unreviewed medium-confidence shadow suggestion (a copy block still awaits review). */
+export function hasShadowSuggestion(b: DetectedBlock, blocks: DetectedBlock[]): boolean {
+  const s = b.shadow;
+  if (!s || s.enabled || s.source !== "detected" || s.confidence >= 0.8) return false;
+  return blocks.some((c) => c.shadow_of === b.id && c.requires_review && (c.review_reasons ?? []).includes("possible_shadow"));
+}
+
+/**
+ * The font name a new block gets from a library font so the export font gate resolves it: the
+ * PostScript name matches by identity; a bare family resolves to style "regular", so a non-regular
+ * style is spelled `Family-Style`.
+ */
+export function libraryFontName(fa: FontAsset): string {
+  return fa.postscript_name
+    || (fa.style && fa.style.toLowerCase() !== "regular" ? `${fa.family}-${fa.style}` : fa.family);
+}
+
+/** Blocks a shadow may be applied to: unlocked, unprotected text. */
+export function shadowable(b: DetectedBlock): boolean {
+  return b.kind === "text" && !isLockedRole(b.content_role) && !b.protected;
+}
 
 export type PageView = "single" | "split";
 const HISTORY_LIMIT = 50;
@@ -73,6 +131,8 @@ function blockToField(
     cleanup: b.cleanup,
     fontStatus: fontReq?.status,
     fontReasons: fontReq?.reasons,
+    shadow: b.kind === "text" ? shadowToField(b.shadow) : null,
+    shadowOf: b.shadow_of ?? null,
   };
 }
 
@@ -103,6 +163,18 @@ export interface DocStore {
   /** Upload a font file into the library (validated), refresh the library, return the stored asset. */
   uploadLibraryFont: (file: File) => Promise<FontAsset | null>;
   upload: (file: File) => Promise<void>;
+  /** Create a blank (scratch) document and load it exactly like an upload. */
+  createBlank: (spec: BlankDocumentSpec) => Promise<void>;
+  /** The "Start from scratch" setup dialog. */
+  newDocOpen: boolean;
+  setNewDocOpen: (v: boolean) => void;
+  // ── text shadow ──
+  /** Settings the shadow toggle re-applies (the last shadow set, or black 1pt/1pt 50%). */
+  lastShadow: TextShadow;
+  /** Set (or remove with null) the shadow on text blocks; one id = one undo entry, many = one batch entry. */
+  applyShadow: (ids: string[], shadow: TextShadow | null) => void;
+  /** Resolve a possible-shadow suggestion on its parent block via the backend; swaps in the updated doc. */
+  resolveShadow: (parentId: string, action: "attach" | "dismiss") => Promise<void>;
   updateField: (id: string, patch: Partial<DetectedBlock>) => void;
   reclassify: (id: string, patch: BlockRolePatch) => Promise<void>;
   resetRole: (id: string) => Promise<void>;
@@ -206,7 +278,16 @@ export function DocProvider({ children }: { children: ReactNode }) {
     return () => { alive = false; };
   }, []);
 
-  const upload = useCallback(async (file: File) => {
+  const [newDocOpen, setNewDocOpen] = useState(false);
+  const [lastShadow, setLastShadow] = useState<TextShadow>(DEFAULT_SHADOW);
+  const fontLibraryRef = useRef<FontAsset[]>([]);
+  const safeMarginRef = useRef<number | null>(0.125);
+  useEffect(() => { fontLibraryRef.current = fontLibrary; }, [fontLibrary]);
+  useEffect(() => { safeMarginRef.current = safeMarginIn; }, [safeMarginIn]);
+
+  // Shared by upload and scratch creation: reset state, start the document (`start` resolves its id),
+  // poll until ready, then select the first block (none on a blank page).
+  const ingest = useCallback(async (start: () => Promise<string>) => {
     setError(null);
     setExportPhase("idle");
     setExportUrl(null);
@@ -218,8 +299,9 @@ export function DocProvider({ children }: { children: ReactNode }) {
     setHistory([]);
     setFuture([]);
     setPreviewVariant("cleaned");
+    setInspectorTab("field");
     try {
-      const id = await uploadDocument(file);
+      const id = await start();
       setPhase("processing");
       const ready = await waitForDocument(id, (d) => setDoc(d));
       setDoc(ready);
@@ -234,7 +316,14 @@ export function DocProvider({ children }: { children: ReactNode }) {
       setPhase("failed");
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [selectOne]);
+
+  const upload = useCallback((file: File) => ingest(() => uploadDocument(file)), [ingest]);
+
+  const createBlank = useCallback(
+    (spec: BlankDocumentSpec) => ingest(async () => (await createBlankDocument(spec)).id),
+    [ingest],
+  );
 
   const updateField = useCallback((id: string, patch: Partial<DetectedBlock>) => {
     setDoc((prev) => {
@@ -368,8 +457,12 @@ export function DocProvider({ children }: { children: ReactNode }) {
   // ── add / duplicate / paste / delete ──────────────────────────────────────
   // A fresh editable text block cloned from `src` (copy/paste) or defaulted (add). New id, no
   // text_class (backend cleanup skips it — it has no baked placeholder art behind it).
-  const makeBlock = useCallback((names: Set<string>, pageIdx: number, pageW: number, pageH: number,
+  // A defaulted block lands centered in the trim-safe area, in the first valid library font (one the
+  // export font gate can satisfy — a scratch page has no source font to fall back on).
+  const makeBlock = useCallback((names: Set<string>, pageIdx: number, pb: PageBox | undefined,
                                  src?: DetectedBlock): DetectedBlock => {
+    const pageW = pb?.width_pt ?? 0;
+    const pageH = pb?.height_pt ?? 0;
     const uniqueName = (base: string) => {
       const clean = (base || "field").replace(/[^A-Za-z0-9_]/g, "_");
       if (!names.has(clean)) return clean;
@@ -378,10 +471,20 @@ export function DocProvider({ children }: { children: ReactNode }) {
     };
     const name = uniqueName(src ? src.name : "new_field");
     names.add(name);
-    const rawRect = src
-      ? { x: src.rect.x + 10, y: src.rect.y + 10, w: src.rect.w, h: src.rect.h }
-      : { x: pageW / 2 - 90, y: pageH / 2 - 12, w: 180, h: Math.max(MIN_DIM_PT, 24) };
+    let rawRect: { x: number; y: number; w: number; h: number };
+    if (src) {
+      rawRect = { x: src.rect.x + 10, y: src.rect.y + 10, w: src.rect.w, h: src.rect.h };
+    } else {
+      const s = safeRect(pageW, pageH, safeMarginRef.current, trimRectPt(pb));
+      const w = Math.max(MIN_DIM_PT, Math.min(180, s.w));
+      const h = Math.max(MIN_DIM_PT, Math.min(24, s.h));
+      rawRect = { x: s.x + (s.w - w) / 2, y: s.y + (s.h - h) / 2, w, h };
+    }
     const rect = clampRect(rawRect, pageW || rawRect.w, pageH || rawRect.h);
+    const libFont = fontLibraryRef.current.find((f) => f.valid !== false);
+    const srcShadow = src?.kind === "text" && src.shadow?.enabled
+      ? { ...src.shadow, color: { ...src.shadow.color, values: [...src.shadow.color.values] }, source: "manual" as const, confidence: 1 }
+      : null;
     return {
       id: crypto.randomUUID(),
       name,
@@ -389,7 +492,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
       page: pageIdx,
       rect,
       text: src?.text ?? "",
-      font: src?.font ?? null,
+      font: src ? (src.font ?? null) : (libFont ? libraryFontName(libFont) : null),
       size: src?.size ?? 12,
       color: src?.color ?? null,
       align: src?.align ?? "left",
@@ -408,6 +511,8 @@ export function DocProvider({ children }: { children: ReactNode }) {
       role_overridden: false,
       requires_review: false,
       review_reasons: [],
+      shadow: srcShadow,
+      shadow_of: null,
     };
   }, []);
 
@@ -417,7 +522,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
     const pageIdx = pageRef.current;
     const pb = cur.pages[pageIdx];
     const names = new Set(cur.blocks.map((b) => b.name));
-    const created = srcs.map((s) => makeBlock(names, pageIdx, pb?.width_pt ?? 0, pb?.height_pt ?? 0, s));
+    const created = srcs.map((s) => makeBlock(names, pageIdx, pb, s));
     if (created.length === 0) return;
     snapshot(cur.blocks);
     const blocks = [...cur.blocks, ...created];
@@ -458,6 +563,36 @@ export function DocProvider({ children }: { children: ReactNode }) {
     void persistBlocks(blocks);
     selectOne(null);
   }, [snapshot, persistBlocks, selectOne]);
+
+  const applyShadow = useCallback((ids: string[], shadow: TextShadow | null) => {
+    const cur = docRef.current;
+    if (!cur || ids.length === 0) return;
+    const want = new Set(ids);
+    const targets = cur.blocks.filter((b) => want.has(b.id) && shadowable(b));
+    if (targets.length === 0) return;
+    if (shadow?.enabled) setLastShadow({ ...shadow, source: "manual", confidence: 1 });
+    if (targets.length === 1) {
+      applyFieldEdit(targets[0].id, { shadow });
+      return;
+    }
+    const tid = new Set(targets.map((b) => b.id));
+    applyBatchEdit((bs) => bs.map((b) => (tid.has(b.id) ? { ...b, shadow: shadow ? { ...shadow } : null } : b)));
+  }, [applyFieldEdit, applyBatchEdit]);
+
+  const resolveShadow = useCallback(async (parentId: string, action: "attach" | "dismiss") => {
+    const cur = docRef.current;
+    if (!cur) return;
+    setRoleBusyId(parentId);
+    try {
+      const updated = await resolveShadowSuggestion(cur.id, parentId, action);
+      docRef.current = updated;
+      setDoc(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRoleBusyId(null);
+    }
+  }, []);
 
   const undo = useCallback(() => {
     const cur = docRef.current;
@@ -641,6 +776,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const value: DocStore = {
     phase, doc, error, page, setPage: setPageSafe, fields, allFields, preview,
     selectedId, setSelectedId: selectOne, upload, updateField,
+    createBlank, newDocOpen, setNewDocOpen, lastShadow, applyShadow, resolveShadow,
     selectedIds, toggleSelect, selectAll, clearSelection, applyBatchEdit,
     addBlock, duplicateBlock, copySelected, pasteClipboard, deleteBlocks, uploadLibraryFont,
     reclassify, resetRole, refresh, roleBusyId, save, saving,

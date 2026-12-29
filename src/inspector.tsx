@@ -4,15 +4,15 @@ import { useState, type ReactNode } from "react";
 import {
   Copy, Trash2, Bookmark, Save,
   Upload, Trash, AlignLeft, AlignCenter, AlignRight, AlignJustify, ChevronDown, ChevronRight, Wand2, Eye,
-  Undo2, RotateCcw, ShieldCheck, Loader2, Lock, CheckCircle2, AlertTriangle,
+  Undo2, RotateCcw, ShieldCheck, Loader2, Lock, CheckCircle2, AlertTriangle, Blend,
 } from "lucide-react";
-import { Button, IconButton, Checkbox, Select, Input, SegmentedControl, SectionLabel, Badge, cn } from "./ui";
+import { Button, IconButton, Checkbox, Select, Input, SegmentedControl, SectionLabel, Badge, Toggle, cn } from "./ui";
 import { PRESET_GROUPS, type Field } from "./mock";
-import { CONTENT_ROLES, type Rect } from "./api";
+import { CONTENT_ROLES, type Rect, type TextShadow } from "./api";
 import { ROLE_META } from "./roles";
-import { useDoc } from "./store";
+import { useDoc, hasShadowSuggestion, shadowable, colorToRgba } from "./store";
 import { FontsTab } from "./fonts";
-import { clampRect, placeRect, ptToIn, inToPt, type PlaceMode } from "./geometry";
+import { clampRect, placeRect, ptToIn, inToPt, trimRectPt, type PlaceMode } from "./geometry";
 
 function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
@@ -174,6 +174,187 @@ const hexToRgb01 = (hex: string): number[] => {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 };
 
+/** Two buttons resolving a possible-shadow suggestion held by `parentId`. */
+function ShadowReviewButtons({ parentId }: { parentId: string }) {
+  const { resolveShadow, roleBusyId } = useDoc();
+  const busy = roleBusyId === parentId;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <Button variant="primary" size="sm" disabled={busy} onClick={() => void resolveShadow(parentId, "attach")}>
+        {busy ? <Loader2 size={13} className="animate-spin" /> : <Blend size={13} />} Use as shadow
+      </Button>
+      <Button variant="subtle" size="sm" disabled={busy} onClick={() => void resolveShadow(parentId, "dismiss")}>
+        Keep as artwork
+      </Button>
+    </div>
+  );
+}
+
+/** A number input (pt) committed on blur / Enter, like the size-and-position cells. */
+function PtInput({ value, onCommit, title }: { value: number; onCommit: (v: number) => void; title: string }) {
+  return (
+    <Input
+      type="number"
+      step="0.25"
+      title={title}
+      defaultValue={value}
+      key={`${title}-${value}`}
+      onBlur={(e) => { const v = Number(e.target.value); if (e.target.value !== "" && !Number.isNaN(v) && v !== value) onCommit(v); }}
+      onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+      className="text-right"
+    />
+  );
+}
+
+/** Shadow controls for a text block, the possible-shadow review, and the batch apply. */
+function ShadowSection({ field }: { field: Field }) {
+  const { doc, applyShadow, lastShadow, selectedIds } = useDoc();
+  const [draftOpacity, setDraftOpacity] = useState<number | null>(null);
+  const block = doc?.blocks.find((b) => b.id === field.id);
+  if (!doc || !block) return null;
+  const box = "flex flex-col gap-2 rounded-[var(--radius-card)] border border-[var(--border-hair)] bg-[var(--surface-2)] p-2.5";
+
+  // The selected block is itself the suggested shadow copy: review it against its parent.
+  if (block.shadow_of && block.requires_review && (block.review_reasons ?? []).includes("possible_shadow")) {
+    const parent = doc.blocks.find((b) => b.id === block.shadow_of);
+    return (
+      <div className="flex flex-col gap-2 rounded-[var(--radius-card)] border border-[#f0dcae] bg-[#fdf3e2] p-2.5">
+        <div className="text-[11px] font-semibold uppercase tracking-wide text-[#b4791f]">Possible shadow</div>
+        <div className="text-[12px] text-[#8a6316]">
+          This looks like a shadow of <span style={{ fontFamily: "var(--mono)" }}>{parent?.name ?? "another block"}</span>.
+          Use it as that block's shadow (the copy is erased), or keep it as artwork.
+        </div>
+        {parent ? <ShadowReviewButtons parentId={parent.id} /> : null}
+      </div>
+    );
+  }
+
+  if (field.kind === "image" || !shadowable(block)) return null;
+
+  const sh = block.shadow ?? null;
+  const multi = doc.blocks.filter((b) => selectedIds.includes(b.id) && shadowable(b));
+  const batch = multi.length >= 2 ? (
+    <Button
+      variant="subtle"
+      size="sm"
+      onClick={() => applyShadow(multi.map((b) => b.id), sh?.enabled ? sh : { ...lastShadow, enabled: true })}
+    >
+      <Blend size={13} /> Apply shadow to {multi.length} selected
+    </Button>
+  ) : null;
+
+  if (sh && hasShadowSuggestion(block, doc.blocks)) {
+    const pxPerPt = 2;
+    return (
+      <div className="flex flex-col gap-2 rounded-[var(--radius-card)] border border-[#f0dcae] bg-[#fdf3e2] p-2.5">
+        <div className="text-[11px] font-semibold uppercase tracking-wide text-[#b4791f]">Possible shadow found</div>
+        <div className="rounded-[var(--radius-control)] bg-white border border-[var(--border-soft)] px-2 py-1.5 truncate text-[15px] font-semibold"
+          style={{
+            color: field.color ?? "#1f2937",
+            textShadow: `${sh.offset_x * pxPerPt}px ${sh.offset_y * pxPerPt}px 0 ${colorToRgba(sh.color, sh.opacity)}`,
+          }}
+        >{field.value || field.name}</div>
+        <div className="text-[12px] text-[#8a6316]">
+          A copy of this text sits just behind it ({Math.round(sh.confidence * 100)}% likely a shadow).
+        </div>
+        <ShadowReviewButtons parentId={block.id} />
+        {batch}
+      </div>
+    );
+  }
+
+  const enabled = !!sh?.enabled;
+  const set = (patch: Partial<TextShadow>) => {
+    const base: TextShadow = sh ?? { ...lastShadow };
+    applyShadow([block.id], { ...base, ...patch });
+  };
+  const hex = cssToHex(field.shadow?.color);
+  const opacity = draftOpacity ?? sh?.opacity ?? lastShadow.opacity;
+  const commitOpacity = () => {
+    if (draftOpacity != null && sh && draftOpacity !== sh.opacity) set({ opacity: draftOpacity });
+    setDraftOpacity(null);
+  };
+  const warning = `Shadow opacity on "${block.name}" is approximate over a non-uniform background`;
+  const hasWarning = (doc.warnings ?? []).includes(warning);
+
+  return (
+    <div className={box}>
+      <div className="flex items-center gap-2">
+        <SectionLabel>Shadow</SectionLabel>
+        {sh?.source === "detected" ? <Badge tone="accent">Detected from artwork</Badge> : null}
+        <Toggle
+          className="ml-auto"
+          on={enabled}
+          onChange={(v) => (sh ? set({ enabled: v }) : applyShadow([block.id], { ...lastShadow, enabled: true }))}
+        />
+      </div>
+      {enabled && sh ? (
+        <>
+          <div className="flex items-center gap-2">
+            <input
+              type="color"
+              value={hex}
+              onChange={(e) => set({ color: { space: "rgb", values: hexToRgb01(e.target.value) } })}
+              className="h-8 w-10 rounded-[var(--radius-control)] border border-[var(--border)] bg-white p-0.5"
+              title="Shadow color (RGB)"
+            />
+            <Input
+              value={hex}
+              onChange={(e) => { const v = e.target.value; if (/^#[0-9a-fA-F]{6}$/.test(v)) set({ color: { space: "rgb", values: hexToRgb01(v) } }); }}
+              className="w-28"
+              style={{ fontFamily: "var(--mono)" }}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">X offset (pt)</span>
+              <PtInput title="X offset" value={sh.offset_x} onCommit={(v) => set({ offset_x: v })} />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">Y offset (pt)</span>
+              <PtInput title="Y offset" value={sh.offset_y} onCommit={(v) => set({ offset_y: v })} />
+            </label>
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="flex items-center text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">
+              Opacity <span className="ml-auto tabular-nums normal-case">{Math.round(opacity * 100)}%</span>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={opacity}
+              onChange={(e) => setDraftOpacity(Number(e.target.value))}
+              onPointerUp={commitOpacity}
+              onKeyUp={commitOpacity}
+              onBlur={commitOpacity}
+              className="w-full accent-[var(--accent)]"
+            />
+          </label>
+          <div className="text-[11px] text-[var(--faint)] leading-snug">
+            The printed shadow is one solid color mixed with the background behind it, so its opacity is
+            approximate — over photos or gradients it will not vary like this preview.
+          </div>
+          {hasWarning ? (
+            <div className="flex items-start gap-1.5 rounded-[var(--radius-control)] border border-[#f0dcae] bg-[#fdf3e2] p-2 text-[12px] text-[#8a6316]">
+              <AlertTriangle size={13} className="mt-0.5 shrink-0" /> {warning}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {sh ? (
+          <Button variant="subtle" size="sm" onClick={() => applyShadow([block.id], null)}>
+            <Trash size={12} /> Remove
+          </Button>
+        ) : null}
+        {batch}
+      </div>
+    </div>
+  );
+}
+
 function FieldTab({ field }: { field: Field }) {
   const { doc, updateField, applyFieldEdit, safeMarginIn, save, duplicateBlock, deleteBlocks } = useDoc();
   const live = !!doc;
@@ -188,7 +369,7 @@ function FieldTab({ field }: { field: Field }) {
   const pageH = pageBox?.height_pt || 0;
   const place = (mode: PlaceMode) => {
     if (!field.rectPt || !pageW || !pageH) return;
-    applyFieldEdit(field.id, { rect: placeRect(field.rectPt, pageW, pageH, safeMarginIn, mode) });
+    applyFieldEdit(field.id, { rect: placeRect(field.rectPt, pageW, pageH, safeMarginIn, mode, trimRectPt(pageBox)) });
   };
 
   return (
@@ -327,6 +508,8 @@ function FieldTab({ field }: { field: Field }) {
         </Labeled>
       </div>
 
+      {live ? <ShadowSection field={field} /> : null}
+
       <Labeled label="Align">
         <SegmentedControl
           value={align}
@@ -371,13 +554,16 @@ function PlaceholderTab({ icon: Icon, title, text }: { icon: typeof Eye; title: 
 }
 
 export function Inspector({ field }: { field: Field | null }) {
-  const { inspectorTab: tab, setInspectorTab: setTab, fontsBlocking } = useDoc();
-  const tabs = [
+  const { doc, inspectorTab, setInspectorTab: setTab, fontsBlocking } = useDoc();
+  // A scratch document has no baked artwork to clean, so it has no Clean-up tab.
+  const scratch = doc?.origin === "scratch";
+  const tab = scratch && inspectorTab === "cleanup" ? "field" : inspectorTab;
+  const tabs = ([
     { id: "field", label: "Field" },
     { id: "cleanup", label: "Clean up" },
     { id: "preview", label: "Preview" },
     { id: "fonts", label: "Fonts" },
-  ] as const;
+  ] as const).filter((t) => !(scratch && t.id === "cleanup"));
 
   return (
     <aside className="w-[320px] shrink-0 bg-white border-l border-[var(--border)] flex flex-col">

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { TopBar, FileTabBar, IconRail, SectionTabs } from "./chrome";
 import { CanvasStage, CanvasFooter } from "./canvas";
 import { FieldsPanel, PdfPrepPanel, FileInfoPanel, RecordsPanel, ProofPanel } from "./panels";
@@ -184,6 +184,11 @@ export function App() {
   const { doc, allFields, selectedId, setSelectedId } = useDoc();
   const list = doc ? allFields : FIELDS;
   const selectedField = list.find((f) => f.id === selectedId) ?? null;
+  // A new scratch document opens on the Fields section, where Add block and its hint live.
+  const scratchId = doc?.origin === "scratch" ? doc.id : null;
+  useEffect(() => {
+    if (scratchId) { setSection("fields"); setRightOpen(true); }
+  }, [scratchId]);
 
   const leftPanel =
     section === "fields" ? <FieldsPanel selectedId={selectedId} onSelect={setSelectedId} /> :

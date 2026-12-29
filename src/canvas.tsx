@@ -9,14 +9,15 @@ import {
   AlignHorizontalJustifyStart, AlignHorizontalJustifyCenter, AlignHorizontalJustifyEnd,
   AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd,
   AlignHorizontalDistributeCenter, AlignVerticalDistributeCenter, SquarePlus,
-  AlertTriangle, Undo2, Redo2, Loader2,
+  AlertTriangle, Undo2, Redo2, Loader2, Blend,
 } from "lucide-react";
 import { IconButton, Select, cn } from "./ui";
 import { FIELDS, CARD, type Field } from "./mock";
 import { ROLE_LEGEND, isLockedRole } from "./roles";
-import { useDoc } from "./store";
-import { API_BASE, type PreviewVariant, type Rect, type DetectedBlock } from "./api";
-import { clampRect, safeRect, placeRect, PT_PER_IN, MIN_DIM_PT } from "./geometry";
+import { useDoc, hasShadowSuggestion } from "./store";
+import { API_BASE, type PreviewVariant, type Rect, type DetectedBlock, type PageBox } from "./api";
+import { clampRect, safeRect, placeRect, trimRectPt, bleedPt, PT_PER_IN, MIN_DIM_PT } from "./geometry";
+import { StartChoices } from "./newdoc";
 
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 4;
@@ -31,9 +32,13 @@ function CanvasToolbar() {
   const {
     zoom, setZoom, showOverlays, setShowOverlays, previewVariant, setPreviewVariant,
     safeMarginIn, setSafeMarginIn, pageView, setPageView, undo, redo, canUndo, canRedo, doc, addBlock,
+    phase, fontLibrary, setInspectorTab,
   } = useDoc();
   const live = !!doc;
   const safeValue = safeMarginIn == null ? "off" : String(safeMarginIn);
+  const scratch = doc?.origin === "scratch" && phase === "ready";
+  const firstBlockHint = scratch && doc.blocks.length === 0;
+  const noLibraryFont = scratch && !fontLibrary.some((f) => f.valid !== false);
 
   return (
     <div className="flex flex-wrap items-center justify-center gap-1 min-h-9 py-1 px-2 max-w-full bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-card)]">
@@ -77,8 +82,21 @@ function CanvasToolbar() {
         onClick={addBlock}
         disabled={!live}
         title="Add a new editable block"
-        className="inline-flex items-center gap-1 h-7 px-2 rounded-[var(--radius-control)] text-[12px] font-semibold text-[var(--muted)] hover:bg-black/5 disabled:opacity-40"
+        className={cn(
+          "inline-flex items-center gap-1 h-7 px-2 rounded-[var(--radius-control)] text-[12px] font-semibold hover:bg-black/5 disabled:opacity-40",
+          firstBlockHint ? "text-[var(--accent)] bg-[var(--accent-soft)] border border-[var(--accent-border)]" : "text-[var(--muted)]",
+        )}
       ><SquarePlus size={15} /> Add block</button>
+      {firstBlockHint ? (
+        <span className="text-[11.5px] font-semibold text-[var(--accent)] px-1 animate-pulse">← Add your first block</span>
+      ) : null}
+      {noLibraryFont ? (
+        <button
+          onClick={() => setInspectorTab("fonts")}
+          title="New blocks need a library font the export can ship"
+          className="inline-flex items-center gap-1 h-7 px-2 text-[11.5px] font-semibold text-[#b4791f] hover:underline"
+        ><AlertTriangle size={13} /> Upload a font for new blocks</button>
+      ) : null}
     </div>
   );
 }
@@ -104,8 +122,17 @@ function CardArtwork() {
   );
 }
 
-function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: number; pageH: number }) {
-  const { applyFieldEdit, safeMarginIn, fontLibrary, fontRequirements, uploadLibraryFont, fontBusy } = useDoc();
+function FloatingFieldToolbar({ field, pageW, pageH, trim }: { field: Field; pageW: number; pageH: number; trim: Rect }) {
+  const { doc, applyFieldEdit, safeMarginIn, fontLibrary, fontRequirements, uploadLibraryFont, fontBusy, applyShadow, lastShadow } = useDoc();
+  const block = doc?.blocks.find((b) => b.id === field.id);
+  const shadowOn = !!block?.shadow?.enabled;
+  // On/off with the last-used settings: off keeps the block's settings (enabled=false) for the next on.
+  const toggleShadow = () => {
+    if (!block) return;
+    if (shadowOn && block.shadow) applyShadow([block.id], { ...block.shadow, enabled: false });
+    else if (block.shadow && doc && !hasShadowSuggestion(block, doc.blocks)) applyShadow([block.id], { ...block.shadow, enabled: true });
+    else applyShadow([block.id], { ...lastShadow, enabled: true });
+  };
   const fontFileRef = useRef<HTMLInputElement>(null);
   const onFontFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -131,7 +158,7 @@ function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: nu
   const bump = (delta: number) => applyFieldEdit(field.id, { size: Math.max(1, Math.round((size + delta) * 10) / 10) });
   const expandToSafe = () => {
     if (!field.rectPt) return;
-    applyFieldEdit(field.id, { rect: placeRect(field.rectPt, pageW, pageH, safeMarginIn, "fill") });
+    applyFieldEdit(field.id, { rect: placeRect(field.rectPt, pageW, pageH, safeMarginIn, "fill", trim) });
   };
   return (
     <div
@@ -166,6 +193,14 @@ function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: nu
       <IconButton title="Increase size" className="h-6 w-6" onClick={() => bump(0.5)}><Plus size={14} /></IconButton>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
       <IconButton title={`Align: ${align} (click to cycle)`} className="h-6 w-6" onClick={cycleAlign}><AlignCenter size={15} /></IconButton>
+      {field.kind !== "image" ? (
+        <IconButton
+          title={shadowOn ? "Shadow on (click to turn off)" : "Add shadow (last-used settings)"}
+          active={shadowOn}
+          className="h-6 w-6"
+          onClick={toggleShadow}
+        ><Blend size={15} /></IconButton>
+      ) : null}
       <IconButton title="Expand to safe area" className="h-6 w-6" onClick={expandToSafe}><Expand size={15} /></IconButton>
     </div>
   );
@@ -279,6 +314,10 @@ function OverlayText({ field, scale }: { field: Field; scale: number }) {
           fontSize: `${fontPx}px`,
           color: field.color ?? "#1f2937",
           textAlign: align,
+          // Hard-edged, like the PDFlib shadow the export writes; offsets are pt, scaled to px.
+          textShadow: field.shadow?.enabled
+            ? `${field.shadow.offsetX * scale}px ${field.shadow.offsetY * scale}px 0 ${field.shadow.rgba}`
+            : undefined,
           transform: shrink !== 1 ? `scaleX(${shrink})` : undefined,
           transformOrigin: origin,
           maxWidth: fitting === "asis" ? "none" : "100%",
@@ -450,6 +489,13 @@ function FieldOverlay({
           <AlertTriangle size={10} />
         </span>
       )}
+      {field.shadowOf && (field.reviewReasons ?? []).includes("possible_shadow") ? (
+        <span
+          className="absolute top-full mt-0.5 right-0 z-10 inline-flex items-center gap-1 h-4 px-1.5 rounded-full text-white text-[9px] font-bold whitespace-nowrap shadow pointer-events-none"
+          style={{ background: "#b4791f" }}
+          title="This may be a shadow of another text block — review it in the inspector"
+        ><Blend size={9} /> possible shadow</span>
+      ) : null}
       {soloTools && !locked && HANDLES.map((h) => (
         <span
           key={h.key}
@@ -499,9 +545,41 @@ function useBackdrop(docId: string | undefined, page: number, variant: PreviewVa
   return { url, building };
 }
 
-function SafeAreaGuide({ pageW, pageH, marginIn }: { pageW: number; pageH: number; marginIn: number | null }) {
+/** Trim line plus a shaded bleed zone outside it; nothing when the trim is the whole page. */
+function TrimGuide({ pageW, pageH, trim }: { pageW: number; pageH: number; trim: Rect }) {
+  const EPS = 0.01;
+  if (trim.x < EPS && trim.y < EPS && trim.w > pageW - EPS && trim.h > pageH - EPS) return null;
+  const pct = (v: number, of: number) => `${(v / of) * 100}%`;
+  const shade = "rgba(227,106,106,0.16)";
+  const right = trim.x + trim.w;
+  const bottom = trim.y + trim.h;
+  const zones: { left: number; top: number; w: number; h: number }[] = [
+    { left: 0, top: 0, w: pageW, h: trim.y },
+    { left: 0, top: bottom, w: pageW, h: pageH - bottom },
+    { left: 0, top: trim.y, w: trim.x, h: trim.h },
+    { left: right, top: trim.y, w: pageW - right, h: trim.h },
+  ];
+  return (
+    <>
+      {zones.filter((z) => z.w > EPS && z.h > EPS).map((z, i) => (
+        <span
+          key={i}
+          className="absolute pointer-events-none"
+          style={{ left: pct(z.left, pageW), top: pct(z.top, pageH), width: pct(z.w, pageW), height: pct(z.h, pageH), background: shade }}
+        />
+      ))}
+      <span
+        className="absolute pointer-events-none"
+        style={{ left: pct(trim.x, pageW), top: pct(trim.y, pageH), width: pct(trim.w, pageW), height: pct(trim.h, pageH), border: "1px solid #5b8def" }}
+        title="Trim"
+      />
+    </>
+  );
+}
+
+function SafeAreaGuide({ pageW, pageH, marginIn, trim }: { pageW: number; pageH: number; marginIn: number | null; trim: Rect }) {
   if (marginIn == null) return null;
-  const s = safeRect(pageW, pageH, marginIn);
+  const s = safeRect(pageW, pageH, marginIn, trim);
   return (
     <span
       className="absolute pointer-events-none rounded-[1px]"
@@ -524,6 +602,7 @@ function PageCard({ pageIndex }: { pageIndex: number }) {
   const pageW = pageBox?.width_pt || 1;
   const pageH = pageBox?.height_pt || 1;
   const ratio = pageBox && pageBox.height_pt ? pageBox.width_pt / pageBox.height_pt : 3.63 / 2.13;
+  const trim = pageBox ? trimRectPt(pageBox) : { x: 0, y: 0, w: pageW, h: pageH };
 
   // original backdrop for this page comes from the document's preset preview urls
   const pv = doc?.preview_urls.find((p) => p.page === pageIndex) ?? null;
@@ -560,7 +639,8 @@ function PageCard({ pageIndex }: { pageIndex: number }) {
       ) : (
         <div className="absolute inset-0 bg-[var(--surface-2)]" />
       )}
-      <SafeAreaGuide pageW={pageW} pageH={pageH} marginIn={safeMarginIn} />
+      <TrimGuide pageW={pageW} pageH={pageH} trim={trim} />
+      <SafeAreaGuide pageW={pageW} pageH={pageH} marginIn={safeMarginIn} trim={trim} />
       {showOverlays && fields.map((f) => (
         <FieldOverlay
           key={f.id}
@@ -580,7 +660,7 @@ function PageCard({ pageIndex }: { pageIndex: number }) {
         // Single selection: show the field toolbar in the reserved band above the page (anchored to the
         // card, like the align bar) so it never overlaps the editor blocks. Locked blocks get no toolbar.
         const f = sel.find((x) => x.id === selectedId) ?? sel[0];
-        return f && !f.locked ? <FloatingFieldToolbar field={f} pageW={pageW} pageH={pageH} /> : null;
+        return f && !f.locked ? <FloatingFieldToolbar field={f} pageW={pageW} pageH={pageH} trim={trim} /> : null;
       })()}
       {building && (
         <span className="absolute left-2 top-2 z-30 inline-flex items-center gap-1.5 h-6 px-2 rounded-full bg-black/70 text-white text-[11px] font-semibold pointer-events-none">
@@ -592,8 +672,15 @@ function PageCard({ pageIndex }: { pageIndex: number }) {
 }
 
 export function CanvasStage() {
-  const { doc, page, phase, error, selectedId, applyFieldEdit, pageView } = useDoc();
+  const { doc, page, phase, error, selectedId, applyFieldEdit, pageView, upload, setNewDocOpen } = useDoc();
   const live = !!doc;
+  const fileRef = useRef<HTMLInputElement>(null);
+  const onPick = (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (f) void upload(f);
+    e.target.value = "";
+  };
+  const showStart = !live && (phase === "idle" || phase === "failed");
 
   // Keyboard nudge: move the selected unlocked block (Arrow = 1pt, Shift+Arrow = 10pt).
   useEffect(() => {
@@ -643,6 +730,14 @@ export function CanvasStage() {
           {FIELDS.map((f) => (
             <MockOverlay key={f.id} field={f} />
           ))}
+          {showStart ? (
+            // First-run choices over the sample artwork: start a blank page or upload a file.
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-white/85 backdrop-blur-[1px] p-4">
+              <input ref={fileRef} type="file" accept=".pdf,.ai,.idml" className="hidden" onChange={onPick} />
+              <div className="font-bold text-[14px]">Start a document</div>
+              <StartChoices large onScratch={() => setNewDocOpen(true)} onUpload={() => fileRef.current?.click()} />
+            </div>
+          ) : null}
         </div>
       )}
     </div>
@@ -660,9 +755,13 @@ function MockOverlay({ field }: { field: Field }) {
 }
 
 const PT_IN = PT_PER_IN;
-function fmtSize(wPt?: number, hPt?: number): string {
-  if (!wPt || !hPt) return CARD.trim;
-  return `${(wPt / PT_IN).toFixed(2)} × ${(hPt / PT_IN).toFixed(2)} in`;
+/** The page's trim size (not the MediaBox), plus its bleed when it has one: "3.50 × 2.00 in · bleed 0.125 in". */
+function fmtSize(pb?: PageBox): string {
+  if (!pb?.width_pt || !pb?.height_pt) return CARD.trim;
+  const t = trimRectPt(pb);
+  const size = `${(t.w / PT_IN).toFixed(2)} × ${(t.h / PT_IN).toFixed(2)} in`;
+  const bleed = bleedPt(pb);
+  return bleed > 0.01 ? `${size} · bleed ${Number((bleed / PT_IN).toFixed(3))} in` : size;
 }
 
 export function CanvasFooter() {
@@ -680,7 +779,7 @@ export function CanvasFooter() {
             className={cn("flex items-center gap-1.5 h-6 px-2 rounded-[var(--radius-control)] shrink-0", i === page ? "bg-[var(--accent-soft)] text-[var(--accent)] font-semibold" : "text-[var(--muted)] hover:bg-black/5")}
           >
             <Square size={12} /> Page {i + 1}
-            <span className="text-[var(--faint)]">({fmtSize(pages[i]?.width_pt, pages[i]?.height_pt)})</span>
+            <span className="text-[var(--faint)]">({fmtSize(pages[i])})</span>
           </button>
         ))
       ) : (
