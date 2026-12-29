@@ -2,15 +2,18 @@
 // overlays (drag to move, handles to resize), floating field toolbar, safe-area
 // guide, page tabs + legend. Geometry edits go through the store (updateField
 // during a gesture, commitGeometry on release) and are validated with clampRect.
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPointerEvent, type ChangeEvent } from "react";
 import {
   Eye, SquareDashed, Scissors, Minus, Plus, Maximize2, Columns2, Square,
-  Type as TypeIcon, AlignCenter, Expand, Lock,
+  Type as TypeIcon, AlignLeft, AlignCenter, AlignRight, Expand, Lock, Upload,
+  AlignHorizontalJustifyStart, AlignHorizontalJustifyCenter, AlignHorizontalJustifyEnd,
+  AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd,
+  AlignHorizontalDistributeCenter, AlignVerticalDistributeCenter, SquarePlus,
   AlertTriangle, Undo2, Redo2, Loader2,
 } from "lucide-react";
 import { IconButton, Select, cn } from "./ui";
 import { FIELDS, CARD, type Field } from "./mock";
-import { ROLE_LEGEND } from "./roles";
+import { ROLE_LEGEND, isLockedRole } from "./roles";
 import { useDoc } from "./store";
 import { API_BASE, type PreviewVariant, type Rect, type DetectedBlock } from "./api";
 import { clampRect, safeRect, placeRect, PT_PER_IN, MIN_DIM_PT } from "./geometry";
@@ -27,7 +30,7 @@ const SAFE_OPTIONS: { value: string; label: string; margin: number | null }[] = 
 function CanvasToolbar() {
   const {
     zoom, setZoom, showOverlays, setShowOverlays, previewVariant, setPreviewVariant,
-    safeMarginIn, setSafeMarginIn, pageView, setPageView, undo, redo, canUndo, canRedo, doc,
+    safeMarginIn, setSafeMarginIn, pageView, setPageView, undo, redo, canUndo, canRedo, doc, addBlock,
   } = useDoc();
   const live = !!doc;
   const safeValue = safeMarginIn == null ? "off" : String(safeMarginIn);
@@ -69,6 +72,13 @@ function CanvasToolbar() {
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
       <IconButton title="Single page view" active={pageView === "single"} onClick={() => setPageView("single")}><Square size={15} /></IconButton>
       <IconButton title="Side-by-side page view" active={pageView === "split"} onClick={() => setPageView("split")}><Columns2 size={16} /></IconButton>
+      <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
+      <button
+        onClick={addBlock}
+        disabled={!live}
+        title="Add a new editable block"
+        className="inline-flex items-center gap-1 h-7 px-2 rounded-[var(--radius-control)] text-[12px] font-semibold text-[var(--muted)] hover:bg-black/5 disabled:opacity-40"
+      ><SquarePlus size={15} /> Add block</button>
     </div>
   );
 }
@@ -95,7 +105,15 @@ function CardArtwork() {
 }
 
 function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: number; pageH: number }) {
-  const { applyFieldEdit, safeMarginIn, fontLibrary, fontRequirements } = useDoc();
+  const { applyFieldEdit, safeMarginIn, fontLibrary, fontRequirements, uploadLibraryFont, fontBusy } = useDoc();
+  const fontFileRef = useRef<HTMLInputElement>(null);
+  const onFontFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const asset = await uploadLibraryFont(file);
+    if (asset) applyFieldEdit(field.id, { font: asset.postscript_name });
+  };
   const size = field.size ?? 15;
   const align = field.align ?? "left";
   const current = field.font ?? "";
@@ -127,6 +145,13 @@ function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: nu
           {current === "" ? <option value="">—</option> : null}
           {fontOptions.map((f) => <option key={f} value={f}>{f}</option>)}
         </Select>
+        <input ref={fontFileRef} type="file" accept=".ttf,.otf" className="hidden" onChange={onFontFile} />
+        <IconButton
+          title="Upload a font file (.ttf/.otf)"
+          className="h-6 w-6"
+          disabled={fontBusy === "upload"}
+          onClick={() => fontFileRef.current?.click()}
+        >{fontBusy === "upload" ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}</IconButton>
       </div>
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
       <IconButton title="Decrease size" className="h-6 w-6" onClick={() => bump(-0.5)}><Minus size={14} /></IconButton>
@@ -135,6 +160,65 @@ function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: nu
       <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />
       <IconButton title={`Align: ${align} (click to cycle)`} className="h-6 w-6" onClick={cycleAlign}><AlignCenter size={15} /></IconButton>
       <IconButton title="Expand to safe area" className="h-6 w-6" onClick={expandToSafe}><Expand size={15} /></IconButton>
+    </div>
+  );
+}
+
+/** Shown above the card when 2+ blocks are selected. "Text" sets the shared OPS text alignment
+ *  (no rect change); "Arrange" aligns/distributes the boxes geometrically (no align change).
+ *  Both skip locked/protected members. */
+function MultiAlignBar({ pageW, pageH }: { pageW: number; pageH: number }) {
+  const { doc, selectedIds, applyBatchEdit } = useDoc();
+  if (!doc) return null;
+  const ids = new Set(selectedIds);
+  const movable = (b: DetectedBlock) => ids.has(b.id) && !isLockedRole(b.content_role) && !b.protected;
+
+  const setTextAlign = (align: DetectedBlock["align"]) =>
+    applyBatchEdit((bs) => bs.map((b) => (ids.has(b.id) && !isLockedRole(b.content_role) && !b.protected ? { ...b, align } : b)));
+
+  const arrange = (fn: (b: DetectedBlock, sel: DetectedBlock[]) => Rect) =>
+    applyBatchEdit((bs) => {
+      const sel = bs.filter(movable);
+      if (sel.length < 2) return bs;
+      return bs.map((b) => (movable(b) ? { ...b, rect: clampRect(fn(b, sel), pageW, pageH) } : b));
+    });
+
+  const minX = (s: DetectedBlock[]) => Math.min(...s.map((b) => b.rect.x));
+  const maxR = (s: DetectedBlock[]) => Math.max(...s.map((b) => b.rect.x + b.rect.w));
+  const minY = (s: DetectedBlock[]) => Math.min(...s.map((b) => b.rect.y));
+  const maxB = (s: DetectedBlock[]) => Math.max(...s.map((b) => b.rect.y + b.rect.h));
+
+  const distribute = (axis: "x" | "y") =>
+    applyBatchEdit((bs) => {
+      const sel = bs.filter(movable).sort((a, b) => a.rect[axis] - b.rect[axis]);
+      if (sel.length < 3) return bs;
+      const lo = sel[0].rect[axis];
+      const hi = sel[sel.length - 1].rect[axis];
+      const step = (hi - lo) / (sel.length - 1);
+      const pos = new Map(sel.map((b, i) => [b.id, lo + step * i]));
+      return bs.map((b) => (pos.has(b.id) ? { ...b, rect: clampRect({ ...b.rect, [axis]: pos.get(b.id)! }, pageW, pageH) } : b));
+    });
+
+  const Sep = () => <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />;
+  const Lbl = ({ children }: { children: string }) => <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)] px-0.5">{children}</span>;
+  return (
+    <div className="absolute -top-11 left-1/2 -translate-x-1/2 z-30 flex items-center gap-0.5 h-9 px-1.5 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-float)] whitespace-nowrap">
+      <span className="text-[11px] font-semibold text-[var(--muted)] px-1">{selectedIds.length} selected</span>
+      <Sep />
+      <Lbl>Text</Lbl>
+      <IconButton title="Text align left" className="h-6 w-6" onClick={() => setTextAlign("left")}><AlignLeft size={15} /></IconButton>
+      <IconButton title="Text align center" className="h-6 w-6" onClick={() => setTextAlign("center")}><AlignCenter size={15} /></IconButton>
+      <IconButton title="Text align right" className="h-6 w-6" onClick={() => setTextAlign("right")}><AlignRight size={15} /></IconButton>
+      <Sep />
+      <Lbl>Arrange</Lbl>
+      <IconButton title="Align left edges" className="h-6 w-6" onClick={() => arrange((b, s) => ({ ...b.rect, x: minX(s) }))}><AlignHorizontalJustifyStart size={15} /></IconButton>
+      <IconButton title="Align horizontal centers" className="h-6 w-6" onClick={() => arrange((b, s) => ({ ...b.rect, x: (minX(s) + maxR(s)) / 2 - b.rect.w / 2 }))}><AlignHorizontalJustifyCenter size={15} /></IconButton>
+      <IconButton title="Align right edges" className="h-6 w-6" onClick={() => arrange((b, s) => ({ ...b.rect, x: maxR(s) - b.rect.w }))}><AlignHorizontalJustifyEnd size={15} /></IconButton>
+      <IconButton title="Align top edges" className="h-6 w-6" onClick={() => arrange((b, s) => ({ ...b.rect, y: minY(s) }))}><AlignVerticalJustifyStart size={15} /></IconButton>
+      <IconButton title="Align vertical centers" className="h-6 w-6" onClick={() => arrange((b, s) => ({ ...b.rect, y: (minY(s) + maxB(s)) / 2 - b.rect.h / 2 }))}><AlignVerticalJustifyCenter size={15} /></IconButton>
+      <IconButton title="Align bottom edges" className="h-6 w-6" onClick={() => arrange((b, s) => ({ ...b.rect, y: maxB(s) - b.rect.h }))}><AlignVerticalJustifyEnd size={15} /></IconButton>
+      <IconButton title="Distribute horizontally" className="h-6 w-6" onClick={() => distribute("x")}><AlignHorizontalDistributeCenter size={15} /></IconButton>
+      <IconButton title="Distribute vertically" className="h-6 w-6" onClick={() => distribute("y")}><AlignVerticalDistributeCenter size={15} /></IconButton>
     </div>
   );
 }
@@ -206,15 +290,18 @@ const HANDLES: { key: string; dir: { l?: boolean; r?: boolean; t?: boolean; b?: 
 ];
 
 function FieldOverlay({
-  field, selected, onSelect, pageW, pageH, scale, showText,
+  field, selected, primary, onSelect, pageW, pageH, scale, showText,
 }: {
-  field: Field; selected: boolean; onSelect: () => void;
+  field: Field; selected: boolean; primary: boolean; onSelect: (additive: boolean) => void;
   pageW: number; pageH: number; scale: number; showText: boolean;
 }) {
-  const { doc, updateField, commitGeometry } = useDoc();
+  const { doc, updateField, commitGeometry, selectedIds } = useDoc();
   const color = field.roleColor ?? "var(--accent)";
   const soft = field.roleSoft ?? "var(--accent-soft)";
   const locked = !!field.locked;
+  // Show the single-block tools (resize handles + floating toolbar) only for the primary block of a
+  // single selection; a multi-selection shows the shared align bar instead.
+  const soloTools = primary && selectedIds.length <= 1;
   const gestureRef = useRef<
     | null
     | {
@@ -222,23 +309,36 @@ function FieldOverlay({
         dir: { l?: boolean; r?: boolean; t?: boolean; b?: boolean };
         startX: number; startY: number; startRect: Rect; cardW: number; cardH: number;
         before: DetectedBlock[]; aspect: number;
+        group?: { id: string; startRect: Rect }[];
       }
   >(null);
   const [dragging, setDragging] = useState(false);
 
   const begin = (e: RPointerEvent, mode: "move" | "resize", dir: { l?: boolean; r?: boolean; t?: boolean; b?: boolean } = {}) => {
-    if (locked || !field.rectPt || !doc) return;
+    if (!field.rectPt || !doc) return;
+    const additive = (e.ctrlKey || e.metaKey) && e.altKey;
     e.stopPropagation();
+    if (additive) { onSelect(true); return; } // Ctrl+Alt+click toggles membership, no drag
+    const inGroup = selectedIds.includes(field.id) && selectedIds.length > 1;
+    if (!inGroup) onSelect(false); // plain click on a non-group block selects just it
+    if (locked) return; // locked blocks are selectable but never move
     e.preventDefault();
-    onSelect();
     const cardEl = (e.currentTarget as HTMLElement).closest("[data-card]") as HTMLElement | null;
     const cr = cardEl?.getBoundingClientRect();
     if (!cr) return;
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    // Group move: every selected, movable block travels by the same delta (safeguard 1 skips
+    // locked/protected members). Captured at press so one release = one undo entry.
+    let group: { id: string; startRect: Rect }[] | undefined;
+    if (mode === "move" && inGroup) {
+      group = doc.blocks
+        .filter((b) => selectedIds.includes(b.id) && !isLockedRole(b.content_role) && !b.protected)
+        .map((b) => ({ id: b.id, startRect: { ...b.rect } }));
+    }
     gestureRef.current = {
       mode, dir, startX: e.clientX, startY: e.clientY, startRect: { ...field.rectPt },
       cardW: cr.width, cardH: cr.height, before: doc.blocks,
-      aspect: field.rectPt.w / Math.max(field.rectPt.h, 0.01),
+      aspect: field.rectPt.w / Math.max(field.rectPt.h, 0.01), group,
     };
     setDragging(true);
   };
@@ -248,6 +348,12 @@ function FieldOverlay({
     if (!g) return;
     const dxPt = ((e.clientX - g.startX) / g.cardW) * pageW;
     const dyPt = ((e.clientY - g.startY) / g.cardH) * pageH;
+    if (g.mode === "move" && g.group) {
+      for (const m of g.group) {
+        updateField(m.id, { rect: clampRect({ x: m.startRect.x + dxPt, y: m.startRect.y + dyPt, w: m.startRect.w, h: m.startRect.h }, pageW, pageH) });
+      }
+      return;
+    }
     const r: Rect = { ...g.startRect };
     if (g.mode === "move") {
       r.x = g.startRect.x + dxPt;
@@ -279,7 +385,8 @@ function FieldOverlay({
   const cancel = () => {
     const g = gestureRef.current;
     if (!g) return;
-    updateField(field.id, { rect: g.startRect }); // revert, no commit
+    if (g.group) for (const m of g.group) updateField(m.id, { rect: m.startRect });
+    else updateField(field.id, { rect: g.startRect }); // revert, no commit
     gestureRef.current = null;
     setDragging(false);
   };
@@ -302,7 +409,7 @@ function FieldOverlay({
     <div
       role="button"
       tabIndex={0}
-      onClick={(e) => { e.stopPropagation(); onSelect(); }}
+      onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => begin(e, "move")}
       {...handlers}
       title={field.roleLabel ? `${field.roleLabel}${field.roleConfidence != null ? ` · ${Math.round(field.roleConfidence * 100)}%` : ""}` : undefined}
@@ -331,7 +438,7 @@ function FieldOverlay({
           <AlertTriangle size={10} />
         </span>
       )}
-      {selected && !locked && (
+      {soloTools && !locked && (
         <>
           {HANDLES.map((h) => (
             <span
@@ -402,7 +509,7 @@ function SafeAreaGuide({ pageW, pageH, marginIn }: { pageW: number; pageH: numbe
 }
 
 function PageCard({ pageIndex }: { pageIndex: number }) {
-  const { doc, allFields, selectedId, setSelectedId, previewVariant, safeMarginIn, showOverlays, zoom } = useDoc();
+  const { doc, allFields, selectedId, setSelectedId, selectedIds, toggleSelect, previewVariant, safeMarginIn, showOverlays, zoom } = useDoc();
   const cardRef = useRef<HTMLDivElement>(null);
   const [cardPx, setCardPx] = useState({ w: 1, h: 1 });
 
@@ -451,14 +558,18 @@ function PageCard({ pageIndex }: { pageIndex: number }) {
         <FieldOverlay
           key={f.id}
           field={f}
-          selected={f.id === selectedId}
-          onSelect={() => setSelectedId(f.id)}
+          selected={selectedIds.includes(f.id)}
+          primary={f.id === selectedId}
+          onSelect={(additive) => (additive ? toggleSelect(f.id) : setSelectedId(f.id))}
           pageW={pageW}
           pageH={pageH}
           scale={scale}
-          showText={textBackdrop ? (!!f.exported && f.kind !== "image") : f.id === selectedId}
+          showText={textBackdrop ? (!!f.exported && f.kind !== "image") : selectedIds.includes(f.id)}
         />
       ))}
+      {showOverlays && fields.filter((f) => selectedIds.includes(f.id)).length >= 2 && (
+        <MultiAlignBar pageW={pageW} pageH={pageH} />
+      )}
       {building && (
         <span className="absolute left-2 top-2 z-30 inline-flex items-center gap-1.5 h-6 px-2 rounded-full bg-black/70 text-white text-[11px] font-semibold pointer-events-none">
           <Loader2 size={12} className="animate-spin" /> Updating preview…

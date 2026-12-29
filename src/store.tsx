@@ -12,6 +12,7 @@ import {
   type FontRequirement, type FontAsset, type PreviewVariant,
 } from "./api";
 import { ROLE_META, blockPaint, isLockedRole, isHiddenRole } from "./roles";
+import { clampRect, MIN_DIM_PT } from "./geometry";
 import type { Field } from "./mock";
 
 export type PageView = "single" | "split";
@@ -86,6 +87,21 @@ export interface DocStore {
   preview: { url: string; width_px: number; height_px: number } | null;
   selectedId: string | null;
   setSelectedId: (id: string | null) => void;
+  // ── multi-selection (Ctrl+Alt+click adds; Ctrl+A selects the page's editable blocks) ──
+  selectedIds: string[];
+  toggleSelect: (id: string) => void;
+  selectAll: () => void;
+  clearSelection: () => void;
+  /** Snapshot once → transform the whole blocks array → persist once (batch align / arrange). */
+  applyBatchEdit: (fn: (blocks: DetectedBlock[]) => DetectedBlock[]) => void;
+  // ── add / duplicate / paste / delete blocks ──
+  addBlock: () => void;
+  duplicateBlock: (id: string) => void;
+  copySelected: () => void;
+  pasteClipboard: () => void;
+  deleteBlocks: (ids: string[]) => void;
+  /** Upload a font file into the library (validated), refresh the library, return the stored asset. */
+  uploadLibraryFont: (file: File) => Promise<FontAsset | null>;
   upload: (file: File) => Promise<void>;
   updateField: (id: string, patch: Partial<DetectedBlock>) => void;
   reclassify: (id: string, patch: BlockRolePatch) => Promise<void>;
@@ -143,6 +159,13 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const clipboardRef = useRef<DetectedBlock[]>([]);
+  // Replace the whole selection with a single (or no) block; keeps selectedId + selectedIds in sync.
+  const selectOne = useCallback((id: string | null) => {
+    setSelectedId(id);
+    setSelectedIds(id ? [id] : []);
+  }, []);
   const [saving, setSaving] = useState(false);
   const [exportPhase, setExportPhase] = useState<ExportPhase>("idle");
   const [exportUrl, setExportUrl] = useState<string | null>(null);
@@ -168,8 +191,12 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const docRef = useRef<DocumentView | null>(null);
   const historyRef = useRef<DetectedBlock[][]>([]);
   const futureRef = useRef<DetectedBlock[][]>([]);
+  const pageRef = useRef(0);
+  const selectedIdsRef = useRef<string[]>([]);
   const saveSeqRef = useRef(0);
   useEffect(() => { docRef.current = doc; }, [doc]);
+  useEffect(() => { pageRef.current = page; }, [page]);
+  useEffect(() => { selectedIdsRef.current = selectedIds; }, [selectedIds]);
   useEffect(() => { historyRef.current = history; }, [history]);
   useEffect(() => { futureRef.current = future; }, [future]);
   // Load the stored font library once so the block toolbar's font picker has options to choose from.
@@ -186,7 +213,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
     setExportBlocked(null);
     setPhase("uploading");
     setDoc(null);
-    setSelectedId(null);
+    selectOne(null);
     setPage(0);
     setHistory([]);
     setFuture([]);
@@ -202,7 +229,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
         return;
       }
       setPhase("ready");
-      setSelectedId(ready.blocks[0]?.id ?? null);
+      selectOne(ready.blocks[0]?.id ?? null);
     } catch (e) {
       setPhase("failed");
       setError(e instanceof Error ? e.message : String(e));
@@ -297,9 +324,140 @@ export function DocProvider({ children }: { children: ReactNode }) {
     if (!cur) return;
     snapshot(cur.blocks);
     const blocks = cur.blocks.map((b) => (b.id === id ? { ...b, ...patch } : b));
-    setDoc({ ...cur, blocks });
+    const next = { ...cur, blocks };
+    docRef.current = next; // keep ref current so a rapid follow-up edit doesn't read a stale doc
+    setDoc(next);
     void persistBlocks(blocks);
   }, [snapshot, persistBlocks]);
+
+  // Batch edit (multi-align / arrange): snapshot once, transform the whole array, persist once — so N
+  // blocks change in a single undo entry.
+  const applyBatchEdit = useCallback((fn: (blocks: DetectedBlock[]) => DetectedBlock[]) => {
+    const cur = docRef.current;
+    if (!cur) return;
+    snapshot(cur.blocks);
+    const blocks = fn(cur.blocks);
+    const next = { ...cur, blocks };
+    docRef.current = next;
+    setDoc(next);
+    void persistBlocks(blocks);
+  }, [snapshot, persistBlocks]);
+
+  // ── multi-selection helpers ───────────────────────────────────────────────
+  const toggleSelect = useCallback((id: string) => {
+    setSelectedIds((ids) => {
+      const next = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+      setSelectedId(next.length ? next[next.length - 1] : null);
+      return next;
+    });
+  }, []);
+
+  const selectAll = useCallback(() => {
+    const cur = docRef.current;
+    if (!cur) return;
+    const ids = cur.blocks
+      .filter((b) => b.page === pageRef.current
+        && !isLockedRole(b.content_role) && !isHiddenRole(b.content_role) && !b.protected)
+      .map((b) => b.id);
+    setSelectedIds(ids);
+    setSelectedId(ids.length ? ids[ids.length - 1] : null);
+  }, []);
+
+  const clearSelection = useCallback(() => selectOne(null), [selectOne]);
+
+  // ── add / duplicate / paste / delete ──────────────────────────────────────
+  // A fresh editable text block cloned from `src` (copy/paste) or defaulted (add). New id, no
+  // text_class (backend cleanup skips it — it has no baked placeholder art behind it).
+  const makeBlock = useCallback((names: Set<string>, pageIdx: number, pageW: number, pageH: number,
+                                 src?: DetectedBlock): DetectedBlock => {
+    const uniqueName = (base: string) => {
+      const clean = (base || "field").replace(/[^A-Za-z0-9_]/g, "_");
+      if (!names.has(clean)) return clean;
+      if (!names.has(`${clean}_copy`)) return `${clean}_copy`;
+      for (let i = 2; ; i++) if (!names.has(`${clean}_copy_${i}`)) return `${clean}_copy_${i}`;
+    };
+    const name = uniqueName(src ? src.name : "new_field");
+    names.add(name);
+    const rawRect = src
+      ? { x: src.rect.x + 10, y: src.rect.y + 10, w: src.rect.w, h: src.rect.h }
+      : { x: pageW / 2 - 90, y: pageH / 2 - 12, w: 180, h: Math.max(MIN_DIM_PT, 24) };
+    const rect = clampRect(rawRect, pageW || rawRect.w, pageH || rawRect.h);
+    return {
+      id: crypto.randomUUID(),
+      name,
+      kind: src?.kind ?? "text",
+      page: pageIdx,
+      rect,
+      text: src?.text ?? "",
+      font: src?.font ?? null,
+      size: src?.size ?? 12,
+      color: src?.color ?? null,
+      align: src?.align ?? "left",
+      fitting: src?.fitting ?? "asis",
+      rotation: src?.rotation ?? 0,
+      exported: true,
+      confidence: 1,
+      source: "vector",
+      issues: [],
+      cleanup: null,
+      content_role: "dynamic_text",
+      role_confidence: 1,
+      protected: false,
+      editable: true,
+      detected_role: "dynamic_text",
+      role_overridden: false,
+      requires_review: false,
+      review_reasons: [],
+    };
+  }, []);
+
+  const insertBlocks = useCallback((srcs: (DetectedBlock | undefined)[]) => {
+    const cur = docRef.current;
+    if (!cur) return;
+    const pageIdx = pageRef.current;
+    const pb = cur.pages[pageIdx];
+    const names = new Set(cur.blocks.map((b) => b.name));
+    const created = srcs.map((s) => makeBlock(names, pageIdx, pb?.width_pt ?? 0, pb?.height_pt ?? 0, s));
+    if (created.length === 0) return;
+    snapshot(cur.blocks);
+    const blocks = [...cur.blocks, ...created];
+    const next = { ...cur, blocks };
+    docRef.current = next;
+    setDoc(next);
+    void persistBlocks(blocks);
+    const last = created[created.length - 1].id;
+    setSelectedIds(created.map((b) => b.id));
+    setSelectedId(last);
+  }, [makeBlock, snapshot, persistBlocks]);
+
+  const addBlock = useCallback(() => insertBlocks([undefined]), [insertBlocks]);
+  const duplicateBlock = useCallback((id: string) => {
+    const cur = docRef.current;
+    const src = cur?.blocks.find((b) => b.id === id);
+    if (src) insertBlocks([src]);
+  }, [insertBlocks]);
+  const copySelected = useCallback(() => {
+    const cur = docRef.current;
+    if (!cur) return;
+    const ids = new Set(selectedIdsRef.current);
+    clipboardRef.current = cur.blocks.filter((b) => ids.has(b.id)).map((b) => ({ ...b }));
+  }, []);
+  const pasteClipboard = useCallback(() => {
+    if (clipboardRef.current.length) insertBlocks(clipboardRef.current);
+  }, [insertBlocks]);
+
+  const deleteBlocks = useCallback((ids: string[]) => {
+    const cur = docRef.current;
+    if (!cur || ids.length === 0) return;
+    const drop = new Set(ids);
+    snapshot(cur.blocks);
+    const blocks = cur.blocks.filter((b) => !drop.has(b.id));
+    const next = { ...cur, blocks };
+    docRef.current = next;
+    setDoc(next);
+    void persistBlocks(blocks);
+    selectOne(null);
+  }, [snapshot, persistBlocks, selectOne]);
 
   const undo = useCallback(() => {
     const cur = docRef.current;
@@ -327,11 +485,13 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const setPageSafe = useCallback((p: number) => {
     setPage(p);
     const cur = docRef.current;
-    if (cur && selectedId) {
-      const b = cur.blocks.find((x) => x.id === selectedId);
-      if (b && b.page !== p) setSelectedId(null);
-    }
-  }, [selectedId]);
+    if (!cur) return;
+    // Keep the selection confined to the visible page: drop any selected block that lives elsewhere,
+    // so a batch move/align can never touch a block on another page (safeguard 7).
+    const onPage = new Set(cur.blocks.filter((b) => b.page === p).map((b) => b.id));
+    setSelectedIds((ids) => ids.filter((id) => onPage.has(id)));
+    setSelectedId((id) => (id && onPage.has(id) ? id : null));
+  }, []);
 
   // Global Undo/Redo keyboard shortcuts (ignored while typing in a field).
   useEffect(() => {
@@ -342,10 +502,13 @@ export function DocProvider({ children }: { children: ReactNode }) {
       const k = e.key.toLowerCase();
       if (k === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
       else if (k === "y") { e.preventDefault(); redo(); }
+      else if (k === "a") { if (docRef.current) { e.preventDefault(); selectAll(); } }
+      else if (k === "c") { if (selectedIdsRef.current.length) { e.preventDefault(); copySelected(); } }
+      else if (k === "v") { if (clipboardRef.current.length) { e.preventDefault(); pasteClipboard(); } }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo]);
+  }, [undo, redo, selectAll, copySelected, pasteClipboard]);
 
   const doExport = useCallback(async () => {
     if (!doc) return;
@@ -422,6 +585,34 @@ export function DocProvider({ children }: { children: ReactNode }) {
     }
   }, [doc]);
 
+  // Upload a font file into the library (for the block font picker). Validates format + size, gates on
+  // the server's validation, refreshes the library, and returns the stored asset (or null on failure).
+  const uploadLibraryFont = useCallback(async (file: File): Promise<FontAsset | null> => {
+    const ok = /\.(ttf|otf)$/i.test(file.name);
+    if (!ok) { setError("Font must be a .ttf or .otf file."); return null; }
+    if (file.size > 5 * 1024 * 1024) { setError("Font file is too large (max 5 MB)."); return null; }
+    setFontBusy("upload");
+    try {
+      const created = await createFont(file.name);
+      const put = await fetch(created.upload.url, { method: "PUT", body: file });
+      if (!put.ok) throw new Error(`font upload failed (${put.status})`);
+      const asset = await registerFont(created.font_id);
+      if (!asset.valid) {
+        setError(`Font rejected: ${(asset.validation_reasons ?? ["invalid font"]).join("; ")}`);
+        return null;
+      }
+      const lib = await listFonts();
+      setFontLibrary(lib);
+      if (docRef.current) { try { setDoc(await apiResolveFonts(docRef.current.id)); } catch { /* keep */ } }
+      return asset;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return null;
+    } finally {
+      setFontBusy(null);
+    }
+  }, []);
+
   const fontRequirements = useMemo(() => doc?.font_requirements ?? [], [doc]);
   const fontsReady = useMemo(() => (doc ? (doc.fonts_ready ?? true) : true), [doc]);
   const fontsBlocking = useMemo(
@@ -449,7 +640,9 @@ export function DocProvider({ children }: { children: ReactNode }) {
 
   const value: DocStore = {
     phase, doc, error, page, setPage: setPageSafe, fields, allFields, preview,
-    selectedId, setSelectedId, upload, updateField,
+    selectedId, setSelectedId: selectOne, upload, updateField,
+    selectedIds, toggleSelect, selectAll, clearSelection, applyBatchEdit,
+    addBlock, duplicateBlock, copySelected, pasteClipboard, deleteBlocks, uploadLibraryFont,
     reclassify, resetRole, refresh, roleBusyId, save, saving,
     exportPhase, exportUrl, exportBlocked, clearExportBlocked, doExport,
     compareOpen, setCompareOpen,

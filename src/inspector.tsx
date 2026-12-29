@@ -2,7 +2,7 @@
 // selected block's properties (static).
 import { useState, type ReactNode } from "react";
 import {
-  SplitSquareHorizontal, SplitSquareVertical, Copy, Combine, Trash2, Bookmark, Save,
+  Copy, Trash2, Bookmark, Save,
   Upload, Trash, AlignLeft, AlignCenter, AlignRight, AlignJustify, ChevronDown, ChevronRight, Wand2, Eye,
   Undo2, RotateCcw, ShieldCheck, Loader2, Lock, CheckCircle2, AlertTriangle,
 } from "lucide-react";
@@ -160,9 +160,26 @@ function SizePositionPanel({ field, pageW, pageH, onApply }: { field: Field; pag
   );
 }
 
+/** Parse the field's CSS color (rgb(...) or #hex) to a #rrggbb hex for <input type="color">. */
+function cssToHex(css?: string): string {
+  if (!css) return "#1f2937";
+  if (css.startsWith("#")) return css.length === 7 ? css : "#1f2937";
+  const m = css.match(/rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (!m) return "#1f2937";
+  const h = (n: string) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, "0");
+  return `#${h(m[1])}${h(m[2])}${h(m[3])}`;
+}
+const hexToRgb01 = (hex: string): number[] => {
+  const n = parseInt(hex.slice(1), 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+};
+
 function FieldTab({ field }: { field: Field }) {
-  const { doc, updateField, applyFieldEdit, safeMarginIn, save } = useDoc();
+  const { doc, updateField, applyFieldEdit, safeMarginIn, save, duplicateBlock, deleteBlocks } = useDoc();
   const live = !!doc;
+  const colorHex = cssToHex(field.color);
+  const setColor = (hex: string) =>
+    applyFieldEdit(field.id, { color: { space: "rgb", values: hexToRgb01(hex) } });
   const whenLong = (field as Field & { fitting?: "asis" | "cutoff" | "shrink" }).fitting ?? "asis";
   const align = field.align ?? "left";
   const lowConf = field.confidence != null && field.confidence < 0.7;
@@ -199,12 +216,30 @@ function FieldTab({ field }: { field: Field }) {
       </label>
 
       <div className="flex items-center gap-1">
-        <IconButton title="Split across"><SplitSquareHorizontal size={16} /></IconButton>
-        <IconButton title="Split down"><SplitSquareVertical size={16} /></IconButton>
-        <IconButton title="Duplicate"><Copy size={15} /></IconButton>
-        <IconButton title="Convert to virtual block"><Combine size={16} /></IconButton>
-        <IconButton title="Delete" className="ml-auto text-[var(--danger)]"><Trash2 size={15} /></IconButton>
+        <IconButton title="Duplicate block" disabled={!live} onClick={() => live && duplicateBlock(field.id)}><Copy size={15} /></IconButton>
+        <IconButton title="Delete block" className="ml-auto text-[var(--danger)]" disabled={!live} onClick={() => live && deleteBlocks([field.id])}><Trash2 size={15} /></IconButton>
       </div>
+
+      {field.kind !== "image" && (
+        <Labeled label="Text color">
+          <div className="flex items-center gap-2">
+            <input
+              type="color"
+              value={colorHex}
+              disabled={!live}
+              onChange={(e) => live && setColor(e.target.value)}
+              className="h-8 w-10 rounded-[var(--radius-control)] border border-[var(--border)] bg-white p-0.5 disabled:opacity-40"
+              title="Text color (RGB)"
+            />
+            <Input
+              value={colorHex}
+              onChange={(e) => { const v = e.target.value; if (/^#[0-9a-fA-F]{6}$/.test(v)) setColor(v); }}
+              className="w-28"
+              style={{ fontFamily: "var(--mono)" }}
+            />
+          </div>
+        </Labeled>
+      )}
 
       <Labeled label="OnPrintShop name" hint="Letters, numbers, and underscores only.">
         {live ? (
