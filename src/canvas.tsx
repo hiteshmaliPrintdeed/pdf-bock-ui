@@ -133,8 +133,19 @@ function FloatingFieldToolbar({ field, pageW, pageH }: { field: Field; pageW: nu
     if (!field.rectPt) return;
     applyFieldEdit(field.id, { rect: placeRect(field.rectPt, pageW, pageH, safeMarginIn, "fill") });
   };
+  // Flip below the block when it sits high on the page, so the bar never covers the blocks stacked
+  // above a top-row field (and never renders off the top of the page). Threshold ~14% of page height.
+  const below = (field.box?.y ?? 50) <= 14;
   return (
-    <div className="absolute -top-11 left-1/2 -translate-x-1/2 z-20 flex items-center gap-0.5 h-9 px-1.5 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-float)] whitespace-nowrap">
+    <div
+      // Stop the press from reaching the overlay's drag `begin` (preventDefault + pointer capture there
+      // would otherwise swallow this control's click, so the font/size/align buttons never fired).
+      onPointerDown={(e) => e.stopPropagation()}
+      className={cn(
+        "absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-0.5 h-9 px-1.5 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-float)] whitespace-nowrap",
+        below ? "top-full mt-2" : "-top-11",
+      )}
+    >
       <div className="flex items-center gap-1 pl-1" title="Font">
         <TypeIcon size={13} className="text-[var(--muted)] shrink-0" />
         <Select
@@ -202,7 +213,12 @@ function MultiAlignBar({ pageW, pageH }: { pageW: number; pageH: number }) {
   const Sep = () => <div className="mx-0.5 h-5 w-px bg-[var(--border-soft)]" />;
   const Lbl = ({ children }: { children: string }) => <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)] px-0.5">{children}</span>;
   return (
-    <div className="absolute -top-11 left-1/2 -translate-x-1/2 z-30 flex items-center gap-0.5 h-9 px-1.5 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-float)] whitespace-nowrap">
+    <div
+      // Stop the press from bubbling to PageCard's onPointerDown (setSelectedId(null)), which would
+      // clear the multi-selection and unmount this bar before the button's click could run.
+      onPointerDown={(e) => e.stopPropagation()}
+      className="absolute -top-11 left-1/2 -translate-x-1/2 z-30 flex items-center gap-0.5 h-9 px-1.5 bg-white border border-[var(--border)] rounded-[var(--radius-control)] shadow-[var(--shadow-float)] whitespace-nowrap"
+    >
       <span className="text-[11px] font-semibold text-[var(--muted)] px-1">{selectedIds.length} selected</span>
       <Sep />
       <Lbl>Text</Lbl>
@@ -620,7 +636,9 @@ export function CanvasStage() {
         <div className="text-[13px] text-[var(--danger)] mt-6 max-w-[480px] text-center">{error}</div>
       ) : null}
       {live ? (
-        <div className="flex items-start justify-center gap-4 w-full">
+        // mt-12 reserves a clear band above the page so a floating field/align bar anchored above a
+        // top-row block lands in empty space, not over the legend/toolbar or other blocks.
+        <div className="flex items-start justify-center gap-4 w-full mt-12">
           {pages.map((p) => <PageCard key={p} pageIndex={p} />)}
         </div>
       ) : (
