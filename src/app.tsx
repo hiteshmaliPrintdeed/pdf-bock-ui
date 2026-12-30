@@ -1,28 +1,37 @@
-import { useEffect, useState } from "react";
-import { TopBar, FileTabBar, IconRail, SectionTabs } from "./chrome";
+import { useEffect, useRef, useState } from "react";
+import { TopBar, FileTabBar, IconRail, SectionTabs, PhoneBottomBar } from "./chrome";
 import { CanvasStage, CanvasFooter } from "./canvas";
 import { FieldsPanel, PdfPrepPanel, FileInfoPanel, RecordsPanel, ProofPanel } from "./panels";
 import { Inspector } from "./inspector";
 import { Compare } from "./compare";
-import { Button, IconButton, Card, SectionLabel, Badge, Select, SegmentedControl } from "./ui";
+import { Button, Card, SectionLabel, Badge, Select, SegmentedControl, Drawer, Sheet, LiveRegion, cn } from "./ui";
 import {
-  FIELDS, NOT_READY, PAGE_BOXES, FONTS_USED, type SectionId,
+  FIELDS, NOT_READY, PAGE_BOXES, FONTS_USED, SECTIONS, type SectionId,
 } from "./mock";
 import { useDoc } from "./store";
+import { useBreakpoint } from "./layout";
 import {
   ArrowRightCircle, Share2, Send, FileSpreadsheet, Ruler, GitCompare, BadgeCheck, Download,
   PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
 } from "lucide-react";
 
-/* Thin always-visible strip that hides/shows the adjacent side panel. */
-function Collapser({ open, onClick, side }: { open: boolean; onClick: () => void; side: "left" | "right" }) {
+/** A press that moves less than this is a tap, not a drag (matches the canvas's touch slop). */
+const TAP_SLOP_PX = 8;
+
+/* Thin always-visible strip that hides/shows the adjacent side panel. On touch an invisible
+ * extension makes it a 44 px target without widening the strip. */
+function Collapser({ open, onClick, side, controls }: {
+  open: boolean; onClick: () => void; side: "left" | "right"; controls?: string;
+}) {
   const Icon = side === "left" ? (open ? PanelLeftClose : PanelLeftOpen) : (open ? PanelRightClose : PanelRightOpen);
   return (
     <button
       onClick={onClick}
       title={open ? "Hide panel" : "Show panel"}
       aria-label={open ? "Hide panel" : "Show panel"}
-      className="shrink-0 w-5 flex items-center justify-center bg-[var(--surface-2)] border-x border-[var(--border)] text-[var(--muted)] hover:bg-black/5"
+      aria-expanded={open}
+      aria-controls={controls}
+      className="relative shrink-0 w-5 flex items-center justify-center bg-[var(--surface-2)] border-x border-[var(--border)] text-[var(--muted)] hover:bg-black/5 [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:inset-y-0 [@media(pointer:coarse)]:before:-inset-x-3 [@media(pointer:coarse)]:before:content-['']"
     >
       <Icon size={15} />
     </button>
@@ -41,7 +50,7 @@ function RailHead({ title, count }: { title: string; count?: number | string }) 
 
 function RightRail({ children, head }: { children: React.ReactNode; head: React.ReactNode }) {
   return (
-    <aside className="w-[320px] shrink-0 bg-white border-l border-[var(--border)] flex flex-col">
+    <aside className="w-full h-full bg-white border-l border-[var(--border)] flex flex-col">
       {head}
       <div className="flex-1 min-h-0 overflow-y-auto">{children}</div>
     </aside>
@@ -176,11 +185,36 @@ function VersionsRail() {
   );
 }
 
-/* ── App shell ────────────────────────────────────────────────────────── */
+/* ── App shell ──────────────────────────────────────────────────────────
+ * One shell, switched by breakpoint (src/layout.ts). The side panels' content is the same element
+ * at every size; only its wrapper changes:
+ *   desktop ≥ 1280   left docked 380 px, right docked 320 px, both collapsible
+ *   laptop 1024–1279 both docked 300 px, collapsible
+ *   tablet 640–1023  left docked 300 px, collapsible; right is a drawer over the canvas
+ *   phone < 640      canvas full screen; both sides are bottom sheets opened from a bottom bar
+ * Below 1024 only one overlay is open at a time, and picking a block opens the Inspector. */
+const LEFT_ID = "gx-left-panel";
+const RIGHT_ID = "gx-right-panel";
+
+const RIGHT_TITLES: Record<SectionId, string> = {
+  fields: "Inspector",
+  pdfprep: "Not ready",
+  fileinfo: "Page details",
+  records: "Before it goes out",
+  proof: "Versions",
+};
+
+// The rails are <aside>s; inside a wrapper they fill it, and the wrapper sets the width.
+const FILL_RAIL = "flex flex-col [&>aside]:w-full [&>aside]:flex-1 [&>aside]:min-h-0";
+
 export function App() {
+  const bp = useBreakpoint();
+  const docked = bp === "desktop" || bp === "laptop";
   const [section, setSection] = useState<SectionId>("fields");
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
+  // Tablet drawer / phone sheets: which side is shown over the canvas, if any.
+  const [overlay, setOverlay] = useState<"left" | "right" | null>(null);
   const { doc, allFields, selectedId, setSelectedId } = useDoc();
   const list = doc ? allFields : FIELDS;
   const selectedField = list.find((f) => f.id === selectedId) ?? null;
@@ -189,6 +223,44 @@ export function App() {
   useEffect(() => {
     if (scratchId) { setSection("fields"); setRightOpen(true); }
   }, [scratchId]);
+
+  useEffect(() => { setOverlay(null); }, [bp]);
+
+  // Below 1024 a newly picked block opens the Inspector (closing the Fields sheet on a phone). A mouse
+  // or pen selects on press, so while that press is still down the opening waits for its release and
+  // happens only if it was a tap: a drag that started the selection never ends under a drawer.
+  const shell = useRef({ docked, section });
+  shell.current = { docked, section };
+  const press = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    const down = (e: PointerEvent) => { press.current = { x: e.clientX, y: e.clientY }; };
+    const clear = () => { press.current = null; };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", clear);
+    window.addEventListener("pointercancel", clear);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", clear);
+      window.removeEventListener("pointercancel", clear);
+    };
+  }, []);
+  useEffect(() => {
+    const wanted = () => !!selectedId && !shell.current.docked && shell.current.section === "fields";
+    if (!wanted()) return;
+    const start = press.current;
+    if (!start) {
+      setOverlay("right");
+      return;
+    }
+    const up = (e: PointerEvent) => {
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) <= TAP_SLOP_PX && wanted()) setOverlay("right");
+    };
+    window.addEventListener("pointerup", up, { once: true });
+    return () => window.removeEventListener("pointerup", up);
+  }, [selectedId]);
+
+  const toggle = (side: "left" | "right") => setOverlay((o) => (o === side ? null : side));
+  const closeOverlay = () => setOverlay(null);
 
   const leftPanel =
     section === "fields" ? <FieldsPanel selectedId={selectedId} onSelect={setSelectedId} /> :
@@ -204,30 +276,76 @@ export function App() {
     section === "records" ? <BeforeItGoesOutRail /> :
     <VersionsRail />;
 
+  const sectionLabel = SECTIONS.find((s) => s.id === section)?.label ?? "Fields";
+  const rightTitle = RIGHT_TITLES[section];
+  const rightOpenText = section === "fields" && selectedField ? `Inspector opened: ${selectedField.name}` : undefined;
+
+  const leftContent = (
+    <>
+      <SectionTabs active={section} onChange={setSection} />
+      <div className="flex-1 min-h-0">{leftPanel}</div>
+    </>
+  );
+
+  const canvas = (
+    // Where focus lands when a drawer or sheet closes and its opener is gone.
+    <div data-focus-fallback tabIndex={-1} className="flex-1 min-w-0 flex flex-col bg-[var(--bg-app)] outline-none">
+      <CanvasStage />
+      <CanvasFooter />
+    </div>
+  );
+
   return (
-    <div className="h-screen w-screen flex flex-col bg-[var(--bg-app)] text-[var(--text)] overflow-hidden">
-      <TopBar />
+    <div className={cn("gx-shell h-[100dvh] w-full flex flex-col bg-[var(--bg-app)] text-[var(--text)] overflow-hidden", bp !== "phone" && "gx-shell-bottom")}>
+      {bp !== "phone" && <TopBar />}
       <FileTabBar />
       <div className="flex-1 min-h-0 flex">
-        <IconRail />
+        {docked && <IconRail />}
         {/* left column: section tabs + panel (collapsible) */}
-        {leftOpen && (
-          <div className="w-[380px] shrink-0 flex flex-col border-r border-[var(--border)] bg-white">
-            <SectionTabs active={section} onChange={setSection} />
-            <div className="flex-1 min-h-0">{leftPanel}</div>
+        {bp !== "phone" && leftOpen && (
+          <div className={cn(bp === "desktop" ? "w-[380px]" : "w-[300px]", "shrink-0 flex flex-col border-r border-[var(--border)] bg-white")}>
+            {leftContent}
           </div>
         )}
-        <Collapser side="left" open={leftOpen} onClick={() => setLeftOpen((v) => !v)} />
-        {/* center */}
-        <div className="flex-1 min-w-0 flex flex-col bg-[var(--bg-app)]">
-          <CanvasStage />
-          <CanvasFooter />
-        </div>
+        {bp !== "phone" && <Collapser side="left" open={leftOpen} onClick={() => setLeftOpen((v) => !v)} />}
+        {canvas}
         {/* right (collapsible) */}
-        <Collapser side="right" open={rightOpen} onClick={() => setRightOpen((v) => !v)} />
-        {rightOpen && rightRail}
+        {docked && <Collapser side="right" open={rightOpen} onClick={() => setRightOpen((v) => !v)} />}
+        {docked && rightOpen && (
+          <div className={cn(bp === "desktop" ? "w-[320px]" : "w-[300px]", "shrink-0", FILL_RAIL)}>{rightRail}</div>
+        )}
+        {bp === "tablet" && (
+          <Collapser side="right" open={overlay === "right"} controls={RIGHT_ID} onClick={() => toggle("right")} />
+        )}
       </div>
+      {bp === "tablet" && (
+        <Drawer id={RIGHT_ID} open={overlay === "right"} onClose={closeOverlay} title={rightTitle} openText={rightOpenText}>
+          <div className={cn("flex-1 min-h-0 [&>aside]:border-l-0", FILL_RAIL)}>{rightRail}</div>
+        </Drawer>
+      )}
+      {bp === "phone" && (
+        <>
+          <PhoneBottomBar
+            section={section}
+            onSection={(s) => { setSection(s); setOverlay("left"); }}
+            leftOpen={overlay === "left"}
+            rightOpen={overlay === "right"}
+            onLeft={() => toggle("left")}
+            onRight={() => toggle("right")}
+            leftId={LEFT_ID}
+            rightId={RIGHT_ID}
+            rightLabel={section === "fields" ? "Inspector" : "Details"}
+          />
+          <Sheet id={LEFT_ID} open={overlay === "left"} onClose={closeOverlay} title={sectionLabel}>
+            <div className="flex-1 min-h-0 flex flex-col bg-white">{leftContent}</div>
+          </Sheet>
+          <Sheet id={RIGHT_ID} open={overlay === "right"} onClose={closeOverlay} title={rightTitle} openText={rightOpenText} modelessHalf>
+            <div className={cn("flex-1 min-h-0 [&>aside]:border-l-0", FILL_RAIL)}>{rightRail}</div>
+          </Sheet>
+        </>
+      )}
       <Compare />
+      <LiveRegion />
     </div>
   );
 }

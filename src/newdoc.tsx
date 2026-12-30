@@ -3,7 +3,8 @@
 // trim size and bleed to points once and checks the same bounds as POST /documents/blank.
 import { useEffect, useState, type ReactNode } from "react";
 import { FilePlus, Upload, X, ArrowLeftRight, Loader2 } from "lucide-react";
-import { Button, IconButton, Input, Select, SegmentedControl, cn } from "./ui";
+import { Button, IconButton, Input, Select, SegmentedControl, Sheet, cn } from "./ui";
+import { useBreakpoint } from "./layout";
 import { useDoc } from "./store";
 import { PT_PER_IN, PT_PER_MM } from "./geometry";
 
@@ -51,15 +52,28 @@ export function StartChoices({ onScratch, onUpload, large }: { onScratch: () => 
   );
 }
 
-/** Popover under the + / Open buttons. Closes on an outside click or Escape. */
+/** Popover under the + / Open buttons (a bottom sheet on a phone). Closes on an outside click or Escape. */
 export function StartMenu({ open, onClose, onUpload }: { open: boolean; onClose: () => void; onUpload: () => void }) {
   const { setNewDocOpen } = useDoc();
+  const phone = useBreakpoint() === "phone";
   useEffect(() => {
-    if (!open) return;
+    if (!open || phone) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, phone]);
+  if (phone) {
+    return (
+      <Sheet open={open} onClose={onClose} title="New document" className="z-50">
+        <div className="p-3 overflow-y-auto">
+          <StartChoices
+            onScratch={() => { onClose(); setNewDocOpen(true); }}
+            onUpload={() => { onClose(); onUpload(); }}
+          />
+        </div>
+      </Sheet>
+    );
+  }
   if (!open) return null;
   return (
     <>
@@ -107,8 +121,10 @@ function Row({ label, error, children }: { label: string; error?: string | null;
   );
 }
 
+/** The "Start from scratch" setup: a centred dialog, or a bottom sheet on a phone. */
 export function NewDocumentDialog() {
   const { newDocOpen, setNewDocOpen, createBlank, phase } = useDoc();
+  const phone = useBreakpoint() === "phone";
   const [name, setName] = useState("Untitled");
   const [preset, setPreset] = useState("business");
   const [unit, setUnit] = useState<Unit>("in");
@@ -119,13 +135,14 @@ export function NewDocumentDialog() {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (!newDocOpen) return;
+    if (!newDocOpen || phone) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setNewDocOpen(false); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [newDocOpen, setNewDocOpen]);
+  }, [newDocOpen, setNewDocOpen, phone]);
 
-  if (!newDocOpen) return null;
+  // The sheet stays mounted when closed; the desktop dialog only exists while open.
+  if (!newDocOpen && !phone) return null;
 
   const changeUnit = (u: Unit) => {
     if (u === unit) return;
@@ -179,6 +196,67 @@ export function NewDocumentDialog() {
     }
   };
 
+  const form = (
+    <form
+      className="flex flex-col gap-3 p-3"
+      onSubmit={(e) => { e.preventDefault(); void create(); }}
+    >
+      <Row label="Name" error={errors.name}>
+        <Input value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value)} autoFocus={!phone} />
+      </Row>
+      <Row label="Size">
+        <Select value={preset} onChange={choosePreset} className="w-full">
+          {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+          <option value="custom">Custom</option>
+        </Select>
+      </Row>
+      <div className="flex items-end gap-2">
+        <div className="flex-1">
+          <Row label={`Width (${unit})`} error={errors.w}>
+            <Input type="number" step="any" value={w} disabled={preset !== "custom"} onChange={(e) => setW(e.target.value)} className="text-right disabled:opacity-60" />
+          </Row>
+        </div>
+        <IconButton type="button" title="Swap orientation" className="mb-0.5" onClick={swap}><ArrowLeftRight size={15} /></IconButton>
+        <div className="flex-1">
+          <Row label={`Height (${unit})`} error={errors.h}>
+            <Input type="number" step="any" value={h} disabled={preset !== "custom"} onChange={(e) => setH(e.target.value)} className="text-right disabled:opacity-60" />
+          </Row>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--faint)]">Units</span>
+        <SegmentedControl
+          value={unit}
+          onChange={changeUnit}
+          options={[{ value: "in", label: "in" }, { value: "mm", label: "mm" }]}
+        />
+        <span className="ml-auto text-[11px] text-[var(--faint)]">Width and height are the trim size.</span>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <Row label="Pages" error={errors.pages}>
+          <Input type="number" min={1} max={PAGES_MAX} step={1} value={pages} onChange={(e) => setPages(e.target.value)} className="text-right" />
+        </Row>
+        <Row label={`Bleed (${unit})`} error={errors.bleed}>
+          <Input type="number" min={0} step="any" value={bleed} onChange={(e) => setBleed(e.target.value)} className="text-right" />
+        </Row>
+      </div>
+      <div className="flex items-center justify-end gap-2 pt-1">
+        <Button type="button" variant="ghost" onClick={() => setNewDocOpen(false)}>Cancel</Button>
+        <Button type="submit" variant="primary" disabled={!valid || busy}>
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <FilePlus size={14} />} Create
+        </Button>
+      </div>
+    </form>
+  );
+
+  if (phone) {
+    return (
+      <Sheet open={newDocOpen} onClose={() => setNewDocOpen(false)} title="Start from scratch" className="z-50">
+        <div className="overflow-y-auto">{form}</div>
+      </Sheet>
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setNewDocOpen(false)}>
       <div
@@ -193,56 +271,7 @@ export function NewDocumentDialog() {
           <span className="font-bold text-[14px]">Start from scratch</span>
           <IconButton title="Close" className="ml-auto" onClick={() => setNewDocOpen(false)}><X size={16} /></IconButton>
         </div>
-        <form
-          className="flex flex-col gap-3 p-3"
-          onSubmit={(e) => { e.preventDefault(); void create(); }}
-        >
-          <Row label="Name" error={errors.name}>
-            <Input value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value)} autoFocus />
-          </Row>
-          <Row label="Size">
-            <Select value={preset} onChange={choosePreset} className="w-full">
-              {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-              <option value="custom">Custom</option>
-            </Select>
-          </Row>
-          <div className="flex items-end gap-2">
-            <div className="flex-1">
-              <Row label={`Width (${unit})`} error={errors.w}>
-                <Input type="number" step="any" value={w} disabled={preset !== "custom"} onChange={(e) => setW(e.target.value)} className="text-right disabled:opacity-60" />
-              </Row>
-            </div>
-            <IconButton type="button" title="Swap orientation" className="mb-0.5" onClick={swap}><ArrowLeftRight size={15} /></IconButton>
-            <div className="flex-1">
-              <Row label={`Height (${unit})`} error={errors.h}>
-                <Input type="number" step="any" value={h} disabled={preset !== "custom"} onChange={(e) => setH(e.target.value)} className="text-right disabled:opacity-60" />
-              </Row>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--faint)]">Units</span>
-            <SegmentedControl
-              value={unit}
-              onChange={changeUnit}
-              options={[{ value: "in", label: "in" }, { value: "mm", label: "mm" }]}
-            />
-            <span className="ml-auto text-[11px] text-[var(--faint)]">Width and height are the trim size.</span>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <Row label="Pages" error={errors.pages}>
-              <Input type="number" min={1} max={PAGES_MAX} step={1} value={pages} onChange={(e) => setPages(e.target.value)} className="text-right" />
-            </Row>
-            <Row label={`Bleed (${unit})`} error={errors.bleed}>
-              <Input type="number" min={0} step="any" value={bleed} onChange={(e) => setBleed(e.target.value)} className="text-right" />
-            </Row>
-          </div>
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <Button type="button" variant="ghost" onClick={() => setNewDocOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={!valid || busy}>
-              {busy ? <Loader2 size={14} className="animate-spin" /> : <FilePlus size={14} />} Create
-            </Button>
-          </div>
-        </form>
+        {form}
       </div>
     </div>
   );

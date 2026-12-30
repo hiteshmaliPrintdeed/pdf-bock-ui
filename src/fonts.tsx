@@ -87,7 +87,7 @@ function RequirementCard({ req }: { req: FontRequirement }) {
               <button
                 key={bid}
                 onClick={() => selectBlock(bid)}
-                className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-[var(--surface-2)] border border-[var(--border-soft)] text-[11.5px] hover:bg-[#eee]"
+                className="inline-flex items-center gap-1 h-6 pointer-coarse:h-11 px-2 rounded-full bg-[var(--surface-2)] border border-[var(--border-soft)] text-[11.5px] hover:bg-[#eee]"
                 style={{ fontFamily: "var(--mono)" }}
                 title="Select this block on the canvas"
               >

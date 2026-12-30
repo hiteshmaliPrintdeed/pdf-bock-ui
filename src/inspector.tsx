@@ -6,7 +6,7 @@ import {
   Upload, Trash, AlignLeft, AlignCenter, AlignRight, AlignJustify, ChevronDown, ChevronRight, Wand2, Eye,
   Undo2, RotateCcw, ShieldCheck, Loader2, Lock, CheckCircle2, AlertTriangle, Blend,
 } from "lucide-react";
-import { Button, IconButton, Checkbox, Select, Input, SegmentedControl, SectionLabel, Badge, Toggle, cn } from "./ui";
+import { Button, IconButton, Checkbox, Select, Input, SegmentedControl, SectionLabel, Badge, Toggle, cn, capturePointer } from "./ui";
 import { PRESET_GROUPS, type Field } from "./mock";
 import { CONTENT_ROLES, type Rect, type TextShadow, type DetectedBlock } from "./api";
 import { ROLE_META } from "./roles";
@@ -18,7 +18,7 @@ import {
 
 function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1 min-w-0">
       <label className="text-[11px] font-semibold uppercase tracking-wide text-[var(--faint)]">{label}</label>
       {children}
       {hint && <span className="text-[11px] text-[var(--faint)]">{hint}</span>}
@@ -150,11 +150,11 @@ function SizePositionPanel({ field, pageW, pageH, onApply }: { field: Field; pag
   );
   return (
     <div className="border-t border-[var(--border-hair)]">
-      <button onClick={() => setOpen((v) => !v)} className="flex items-center gap-2 h-9 px-1 w-full text-[var(--muted)]">
+      <button onClick={() => setOpen((v) => !v)} className="flex items-center gap-2 h-9 pointer-coarse:h-11 px-1 w-full text-[var(--muted)]">
         {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />} <span className="font-semibold">Size and position</span>
       </button>
       {open && (
-        <div className="grid grid-cols-2 gap-2 pb-2">
+        <div className="grid grid-cols-1 @min-[240px]:grid-cols-2 gap-2 pb-2">
           {cell("X", "x")}{cell("Y", "y")}{cell("W", "w")}{cell("H", "h")}
         </div>
       )}
@@ -248,7 +248,7 @@ function AngleDial({ angle, onTurn, onRelease }: {
   };
   const down = (e: RPointerEvent<SVGSVGElement>) => {
     e.preventDefault();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    capturePointer(e.currentTarget, e.pointerId);
     dragging.current = true;
     const a = at(e, e.shiftKey);
     if (a != null) onTurn(a);
@@ -417,6 +417,7 @@ function ShadowSection({ field }: { field: Field }) {
         <SectionLabel>Shadow</SectionLabel>
         {sourceLabel ? <Badge tone="accent">{sourceLabel}</Badge> : null}
         <Toggle
+          label="Text shadow"
           className="ml-auto"
           on={enabled}
           onChange={(v) => (sh ? set({ enabled: v }) : applyShadow([block.id], { ...lastShadow, enabled: true }))}
@@ -429,13 +430,13 @@ function ShadowSection({ field }: { field: Field }) {
               type="color"
               value={hex}
               onChange={(e) => set({ color: { space: "rgb", values: hexToRgb01(e.target.value) } })}
-              className="h-8 w-10 rounded-[var(--radius-control)] border border-[var(--border)] bg-white p-0.5"
+              className="h-8 w-10 pointer-coarse:h-11 pointer-coarse:w-12 rounded-[var(--radius-control)] border border-[var(--border)] bg-white p-0.5"
               title="Shadow color (RGB)"
             />
             <Input
               value={hex}
               onChange={(e) => { const v = e.target.value; if (/^#[0-9a-fA-F]{6}$/.test(v)) set({ color: { space: "rgb", values: hexToRgb01(v) } }); }}
-              className="w-28"
+              className="w-28 min-w-0 flex-1 max-w-28"
               style={{ fontFamily: "var(--mono)" }}
             />
           </div>
@@ -484,11 +485,11 @@ function ShadowSection({ field }: { field: Field }) {
             approximate — over photos or gradients it will not vary like this preview.
           </div>
           <div className="border-t border-[var(--border-hair)]">
-            <button onClick={() => setAdvancedOpen((v) => !v)} className="flex items-center gap-2 h-8 px-1 w-full text-[var(--muted)]">
+            <button onClick={() => setAdvancedOpen((v) => !v)} className="flex items-center gap-2 h-8 pointer-coarse:h-11 px-1 w-full text-[var(--muted)]">
               {advancedOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />} <span className="font-semibold text-[12px]">Advanced</span>
             </button>
             {advancedOpen && (
-              <div className="grid grid-cols-2 gap-2 pb-1">
+              <div className="grid grid-cols-1 @min-[240px]:grid-cols-2 gap-2 pb-1">
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--faint)]">X offset (pt)</span>
                   <PtInput title="X offset" value={sh.offset_x} onCommit={(v) => set({ offset_x: v })} />
@@ -573,13 +574,13 @@ function FieldTab({ field }: { field: Field }) {
               value={colorHex}
               disabled={!live}
               onChange={(e) => live && setColor(e.target.value)}
-              className="h-8 w-10 rounded-[var(--radius-control)] border border-[var(--border)] bg-white p-0.5 disabled:opacity-40"
+              className="h-8 w-10 pointer-coarse:h-11 pointer-coarse:w-12 rounded-[var(--radius-control)] border border-[var(--border)] bg-white p-0.5 disabled:opacity-40"
               title="Text color (RGB)"
             />
             <Input
               value={colorHex}
               onChange={(e) => { const v = e.target.value; if (/^#[0-9a-fA-F]{6}$/.test(v)) setColor(v); }}
-              className="w-28"
+              className="w-28 min-w-0 flex-1 max-w-28"
               style={{ fontFamily: "var(--mono)" }}
             />
           </div>
@@ -617,7 +618,7 @@ function FieldTab({ field }: { field: Field }) {
           <span className="text-[11px] text-[var(--faint)]">1</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-white border border-[var(--border-soft)] text-[12px]" style={{ fontFamily: "var(--mono)" }}>
+          <span className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-white border border-[var(--border-soft)] text-[12px] max-w-full" style={{ fontFamily: "var(--mono)" }}>
             Addressmy2 <Trash size={11} className="text-[var(--faint)]" />
           </span>
           <Button variant="ghost" size="sm"><Upload size={12} /> Import OPS Keys</Button>
@@ -652,7 +653,7 @@ function FieldTab({ field }: { field: Field }) {
         />
       </Labeled>
 
-      <div className="grid grid-cols-[1fr_auto] gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
         <Labeled label="Font">
           <Input value={field.font ?? "—"} readOnly style={{ fontFamily: "var(--mono)" }} />
           {live && field.kind !== "image" && field.fontStatus ? <FontIndicator field={field} /> : null}
@@ -662,12 +663,12 @@ function FieldTab({ field }: { field: Field }) {
             <Input
               value={field.size ?? ""}
               type="number"
-              className="w-24 text-right"
+              className="w-20 text-right"
               onChange={(e) => updateField(field.id, { size: e.target.value === "" ? null : Number(e.target.value) })}
               onBlur={() => void save()}
             />
           ) : (
-            <Input defaultValue="15.0001" type="number" className="w-24 text-right" />
+            <Input defaultValue="15.0001" type="number" className="w-20 text-right" />
           )}
         </Labeled>
       </div>
@@ -730,14 +731,18 @@ export function Inspector({ field }: { field: Field | null }) {
   ] as const).filter((t) => !(scratch && t.id === "cleanup"));
 
   return (
-    <aside className="w-[320px] shrink-0 bg-white border-l border-[var(--border)] flex flex-col">
-      <div className="flex items-center h-10 px-2 border-b border-[var(--border-hair)] gap-1">
+    // Fills whatever holds it (docked rail, tablet drawer or phone sheet); `@container` lets the
+    // two-column field grids drop to one column when that space is narrow.
+    <aside className="@container w-full h-full min-w-0 bg-white border-l border-[var(--border)] flex flex-col">
+      <div className="flex items-center min-h-10 px-2 border-b border-[var(--border-hair)] gap-1 overflow-x-auto" role="tablist" aria-label="Inspector">
         {tabs.map((t) => (
           <button
             key={t.id}
+            role="tab"
+            aria-selected={tab === t.id}
             onClick={() => setTab(t.id)}
             className={cn(
-              "relative h-8 px-3 text-[12.5px] font-semibold rounded-[var(--radius-control)] transition-colors",
+              "relative h-8 pointer-coarse:h-11 px-3 shrink-0 text-[12.5px] font-semibold rounded-[var(--radius-control)] transition-colors",
               tab === t.id ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-[var(--muted)] hover:bg-black/5",
             )}
           >

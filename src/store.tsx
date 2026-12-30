@@ -10,7 +10,7 @@ import {
   resolveFonts as apiResolveFonts, assignFont as apiAssignFont, createFont, registerFont, listFonts,
   type DocumentView, type DetectedBlock, type BlockRolePatch, type ExportBlockedPayload,
   type FontRequirement, type FontAsset, type PreviewVariant, type BlankDocumentSpec,
-  type TextShadow, type PageBox, type Color,
+  type TextShadow, type PageBox, type Color, type Rect,
 } from "./api";
 import { ROLE_META, blockPaint, isLockedRole, isHiddenRole, shadowLayerIds } from "./roles";
 import { clampRect, safeRect, trimRectPt, MIN_DIM_PT } from "./geometry";
@@ -210,6 +210,8 @@ export interface DocStore {
   // ── block geometry editing (move / resize / size / align / fitting) ──
   /** During a drag, call `updateField({ rect })` live; on release call this with the pre-drag blocks. */
   commitGeometry: (before: DetectedBlock[]) => void;
+  /** Canvas gesture end: set the final rects of the blocks it moved, as one undo entry, and persist. */
+  commitRects: (rects: ReadonlyMap<string, Rect>) => void;
   /** Snapshot → patch one block → persist (single-shot edits: size, align, fitting, place, numeric). */
   applyFieldEdit: (id: string, patch: Partial<DetectedBlock>) => void;
   undo: () => void;
@@ -217,6 +219,7 @@ export interface DocStore {
   canUndo: boolean;
   canRedo: boolean;
   // ── canvas view state ──
+  /** The user's zoom on top of fit-to-view: 1 = the page fits the canvas. */
   zoom: number;
   setZoom: (z: number) => void;
   showOverlays: boolean;
@@ -412,6 +415,22 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const commitGeometry = useCallback((before: DetectedBlock[]) => {
     snapshot(before);
     if (docRef.current) void persistBlocks(docRef.current.blocks);
+  }, [snapshot, persistBlocks]);
+
+  // Canvas drag/resize: the gesture previewed in the DOM only, so the blocks are still the pre-drag
+  // ones. Snapshot them, apply the final rects and persist: one undo entry for the whole gesture.
+  const commitRects = useCallback((rects: ReadonlyMap<string, Rect>) => {
+    const cur = docRef.current;
+    if (!cur || rects.size === 0) return;
+    // A drag that ends where it began (or is held at an edge) changes nothing: no undo entry.
+    const same = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+    if (cur.blocks.every((b) => !rects.has(b.id) || same(b.rect, rects.get(b.id)!))) return;
+    snapshot(cur.blocks);
+    const blocks = cur.blocks.map((b) => (rects.has(b.id) ? { ...b, rect: { ...rects.get(b.id)! } } : b));
+    const next = { ...cur, blocks };
+    docRef.current = next;
+    setDoc(next);
+    void persistBlocks(blocks);
   }, [snapshot, persistBlocks]);
 
   // Single-shot edit (size, align, fitting, place, numeric X/Y/W/H): snapshot → patch → persist.
@@ -818,7 +837,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
     fontRequirements, fontLibrary, fontsReady, fontsBlocking, fontBusy,
     resolveFonts, assignFont, uploadFont,
     inspectorTab, setInspectorTab,
-    commitGeometry, applyFieldEdit, undo, redo,
+    commitGeometry, commitRects, applyFieldEdit, undo, redo,
     canUndo: history.length > 0, canRedo: future.length > 0,
     zoom, setZoom, showOverlays, setShowOverlays,
     previewVariant, setPreviewVariant, safeMarginIn, setSafeMarginIn,

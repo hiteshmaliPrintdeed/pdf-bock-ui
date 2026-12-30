@@ -34,11 +34,12 @@ function FieldRow({ field, selected, onSelect, onToggleExport }: { field: Field;
     <div
       onClick={onSelect}
       className={cn(
-        "group flex items-center gap-2 pl-3 pr-2 h-9 cursor-pointer border-l-2",
+        "group flex items-center gap-2 pl-3 pr-2 h-9 pointer-coarse:h-12 cursor-pointer border-l-2",
         selected ? "bg-[var(--accent-soft)] border-[var(--accent)]" : "border-transparent hover:bg-[var(--surface-2)]",
       )}
     >
-      <span onClick={(e) => e.stopPropagation()} className="flex items-center">
+      {/* finger-sized hit area around the small checkbox on touch screens */}
+      <span onClick={(e) => e.stopPropagation()} className="flex items-center pointer-coarse:justify-center pointer-coarse:min-w-11 pointer-coarse:min-h-11 pointer-coarse:-ml-3">
         <Checkbox checked={field.exported} title="Export to OPS" onChange={onToggleExport} />
       </span>
       <span className="relative flex items-center text-[var(--muted)]">
@@ -124,14 +125,14 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
   const list = q ? base.filter((f) => f.name.toLowerCase().includes(q)) : base;
   const pageLabel = live ? `${list.length} on page ${page + 1}` : CARD.shown;
   return (
-    <div className="flex flex-col h-full">
+    <div className="@container flex flex-col h-full min-w-0">
       <PanelHead title="Fields" count={pageLabel} />
       <ExportBlockedBanner onSelect={onSelect} />
       <div className="p-3 flex flex-col gap-2.5 border-b border-[var(--border-hair)]">
         <SearchInput placeholder="Find a field" value={query} onChange={setQuery} />
         {live && hiddenCount > 0 ? (
           <label className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
-            <Toggle on={showAll} onChange={setShowAll} />
+            <Toggle on={showAll} onChange={setShowAll} label="Show locked and decorative blocks" />
             Show locked &amp; decorative blocks
             <Badge tone="neutral" className="ml-auto">{hiddenCount} hidden</Badge>
           </label>
@@ -173,7 +174,7 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
 const PREP_ICON = { font: Type, clock: Clock, box: Package } as const;
 export function PdfPrepPanel() {
   return (
-    <div className="flex flex-col h-full">
+    <div className="@container flex flex-col h-full min-w-0">
       <PanelHead title="PDF prep" />
       <Scroll>
         <div className="p-3 flex flex-col gap-3">
@@ -202,7 +203,7 @@ export function PdfPrepPanel() {
             <Select value="this" className="w-full mt-1 mb-2"><option value="this">This page</option><option value="all">All pages</option></Select>
             <label className="text-[12px] text-[var(--muted)]">Crop to</label>
             <Select value="none" className="w-full mt-1 mb-2"><option value="none">No crop</option><option value="trim">Trim</option></Select>
-            <div className="grid grid-cols-2 gap-2 my-2">
+            <div className="grid grid-cols-1 @min-[240px]:grid-cols-2 gap-2 my-2">
               {["Remove Crop", "Remove Bleed", "Remove Trim", "Remove Art"].map((l) => (
                 <label key={l} className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
                   <Checkbox checked={false} /> {l}
@@ -234,7 +235,7 @@ export function PdfPrepPanel() {
 const TONE_ICON = { warn: Clock, ok: CircleCheck } as const;
 export function FileInfoPanel() {
   return (
-    <div className="flex flex-col h-full">
+    <div className="@container flex flex-col h-full min-w-0">
       <PanelHead title="File info" />
       <Scroll>
         <div className="p-3 flex flex-col gap-3">
@@ -290,7 +291,7 @@ export function FileInfoPanel() {
 /* ── Records ──────────────────────────────────────────────────────────── */
 export function RecordsPanel() {
   return (
-    <div className="flex flex-col h-full">
+    <div className="@container flex flex-col h-full min-w-0">
       <PanelHead title="Records" />
       <Scroll>
         <div className="p-3 flex flex-col gap-3">
@@ -329,7 +330,7 @@ function ProofGroup({ icon: Icon, title, toggle }: { icon: typeof Link2; title: 
 }
 export function ProofPanel() {
   return (
-    <div className="flex flex-col h-full">
+    <div className="@container flex flex-col h-full min-w-0">
       <PanelHead title="Proof" />
       <Scroll>
         <div className="p-3 flex flex-col gap-2.5">

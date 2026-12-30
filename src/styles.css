@@ -71,3 +71,48 @@ body {
   background: #b3b3b3;
   background-clip: content-box;
 }
+
+/* ── Responsive basics ─────────────────────────────────────────────────── */
+/* Minimum interactive size: none on a mouse (controls keep their designed size), finger-sized
+   (44px) on touch. */
+:root {
+  --target: 0px;
+}
+@media (pointer: coarse) {
+  :root {
+    --target: 44px;
+  }
+}
+
+/* One visible keyboard-focus ring for every interactive control. In the base layer, so a control
+   that draws its own focus state (an input's accent border, `outline-none`) keeps it. */
+@layer base {
+  :where(button, a, input, select, textarea, [tabindex], [role="slider"], [role="menuitem"]):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+/* Shell: the app fills the dynamic viewport and keeps clear of notches and home indicators. */
+.gx-shell {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+.gx-shell-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* While a drawer or sheet is open the page behind it neither scrolls nor chains a scroll. */
+.gx-scroll-lock,
+.gx-scroll-lock body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.gx-overlay-body,
+.gx-overlay-body * {
+  overscroll-behavior: contain;
+}
+
+/* A bottom sheet's full height: the viewport minus the top safe area and a sliver of page. */
+.gx-sheet-panel {
+  height: calc(100% - env(safe-area-inset-top) - 8px);
+}
