@@ -308,6 +308,34 @@ function AngleDial({ angle, onTurn, onRelease }: {
   );
 }
 
+/** Takes the exact shadows from the .ai file a PDF was made from (a PDF often lost them on saving). */
+function MatchShadowsFromAi() {
+  const { matchShadows, matchingShadows, shadowMatchNote } = useDoc();
+  const fileRef = useRef<HTMLInputElement>(null);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <input
+        ref={fileRef} type="file" accept=".ai" className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = ""; // so the same file can be picked again
+          if (file) void matchShadows(file);
+        }}
+      />
+      <Button
+        className="self-start" variant="subtle" size="sm" disabled={matchingShadows}
+        title="Copy the exact shadow settings from the Illustrator file this PDF was made from"
+        onClick={() => fileRef.current?.click()}
+      >
+        {matchingShadows ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />} Match shadows from .ai
+      </Button>
+      <div role="status" className={cn("text-[11px] leading-snug", shadowMatchNote?.ok ? "text-[var(--muted)]" : "text-[#8a6316]")}>
+        {matchingShadows ? "Reading the Illustrator file…" : shadowMatchNote?.text}
+      </div>
+    </div>
+  );
+}
+
 /** Shadow controls for a text block, the possible-shadow review, and the batch apply. */
 function ShadowSection({ field }: { field: Field }) {
   const { doc, applyShadow, lastShadow, selectedIds, updateField, commitGeometry } = useDoc();
@@ -408,6 +436,8 @@ function ShadowSection({ field }: { field: Field }) {
     setDialDrag(null);
   };
   const sourceLabel = sh ? shadowSourceLabel(sh) : null;
+  // An OnPrintShop block can store a shadow without an offset: it prints exactly under its text.
+  const noOffset = sh?.source_detail === "ops" && !sh.offset_x && !sh.offset_y;
   const warning = `Shadow opacity on "${block.name}" is approximate over a non-uniform background`;
   const hasWarning = (doc.warnings ?? []).includes(warning);
 
@@ -423,6 +453,13 @@ function ShadowSection({ field }: { field: Field }) {
           onChange={(v) => (sh ? set({ enabled: v }) : applyShadow([block.id], { ...lastShadow, enabled: true }))}
         />
       </div>
+      {enabled && noOffset ? (
+        <div className="flex items-start gap-1.5 rounded-[var(--radius-control)] border border-[#f0dcae] bg-[#fdf3e2] p-2 text-[12px] text-[#8a6316]">
+          <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+          This shadow has no offset, so it is hidden behind the text. Set a distance
+          {doc.kind === "pdf" ? " or match it from the .ai file" : ""}.
+        </div>
+      ) : null}
       {enabled && sh ? (
         <>
           <div className="flex items-center gap-2">
@@ -516,6 +553,7 @@ function ShadowSection({ field }: { field: Field }) {
         ) : null}
         {batch}
       </div>
+      {doc.kind === "pdf" && doc.origin !== "scratch" ? <MatchShadowsFromAi /> : null}
     </div>
   );
 }

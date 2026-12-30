@@ -6,7 +6,7 @@ import {
 } from "react";
 import {
   uploadDocument, waitForDocument, getDocument, saveBlocks, startExport, waitForExport,
-  reclassifyBlock, resetBlock, colorToCss, createBlankDocument, resolveShadowSuggestion,
+  reclassifyBlock, resetBlock, colorToCss, createBlankDocument, resolveShadowSuggestion, attachShadowSource,
   resolveFonts as apiResolveFonts, assignFont as apiAssignFont, createFont, registerFont, listFonts,
   type DocumentView, type DetectedBlock, type BlockRolePatch, type ExportBlockedPayload,
   type FontRequirement, type FontAsset, type PreviewVariant, type BlankDocumentSpec,
@@ -181,6 +181,11 @@ export interface DocStore {
   applyShadow: (ids: string[], shadow: TextShadow | null) => void;
   /** Resolve a possible-shadow suggestion on its parent block via the backend; swaps in the updated doc. */
   resolveShadow: (parentId: string, action: "attach" | "dismiss") => Promise<void>;
+  /** Copy the exact shadows of the .ai file this PDF was made from onto its fields (one undo entry). */
+  matchShadows: (file: File) => Promise<void>;
+  matchingShadows: boolean;
+  /** Outcome of the last matchShadows on this document (null before one). */
+  shadowMatchNote: { ok: boolean; text: string } | null;
   updateField: (id: string, patch: Partial<DetectedBlock>) => void;
   reclassify: (id: string, patch: BlockRolePatch) => Promise<void>;
   resetRole: (id: string) => Promise<void>;
@@ -289,6 +294,8 @@ export function DocProvider({ children }: { children: ReactNode }) {
 
   const [newDocOpen, setNewDocOpen] = useState(false);
   const [lastShadow, setLastShadow] = useState<TextShadow>(DEFAULT_SHADOW);
+  const [matchingShadows, setMatchingShadows] = useState(false);
+  const [shadowMatchNote, setShadowMatchNote] = useState<{ ok: boolean; text: string } | null>(null);
   const fontLibraryRef = useRef<FontAsset[]>([]);
   const safeMarginRef = useRef<number | null>(0.125);
   useEffect(() => { fontLibraryRef.current = fontLibrary; }, [fontLibrary]);
@@ -629,6 +636,42 @@ export function DocProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const matchShadows = useCallback(async (file: File) => {
+    const cur = docRef.current;
+    if (!cur) return;
+    setMatchingShadows(true);
+    setShadowMatchNote(null);
+    try {
+      await saveBlocks(cur.id, cur.blocks); // the server matches the stored blocks: send pending edits first
+      const { shadow_match: m, ...updated } = await attachShadowSource(cur.id, file);
+      const now = docRef.current;
+      if (!now || now.id !== cur.id) return;
+      if (m.updated > 0) {
+        snapshot(now.blocks);
+        const shadows = new Map(updated.blocks.map((b) => [b.id, b.shadow]));
+        const blocks = now.blocks.map((b) => (shadows.has(b.id) ? { ...b, shadow: shadows.get(b.id) } : b));
+        const next = { ...now, blocks };
+        docRef.current = next;
+        setDoc(next);
+        // an edit made meanwhile was saved without these shadows (or not at all): store both
+        if (now.blocks !== cur.blocks) void persistBlocks(blocks);
+      }
+      const n = (k: number, word: string) => `${k} ${word}${k === 1 ? "" : "s"}`;
+      setShadowMatchNote({
+        ok: m.matched > 0,
+        text: m.matched > 0
+          ? `${n(m.updated, "shadow")} updated, ${n(m.matched, "field")} matched.`
+          : "No field lies where this file's texts are, so nothing changed.",
+      });
+    } catch (e) {
+      setShadowMatchNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setMatchingShadows(false);
+    }
+  }, [snapshot, persistBlocks]);
+  // the note belongs to the document it was made on
+  useEffect(() => { setShadowMatchNote(null); }, [doc?.id]);
+
   const undo = useCallback(() => {
     const cur = docRef.current;
     const h = historyRef.current;
@@ -829,6 +872,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
     phase, doc, error, page, setPage: setPageSafe, fields, allFields, preview,
     selectedId, setSelectedId: selectOne, upload, updateField,
     createBlank, newDocOpen, setNewDocOpen, lastShadow, applyShadow, resolveShadow,
+    matchShadows, matchingShadows, shadowMatchNote,
     selectedIds, toggleSelect, selectAll, clearSelection, applyBatchEdit,
     addBlock, duplicateBlock, copySelected, pasteClipboard, deleteBlocks, uploadLibraryFont,
     reclassify, resetRole, refresh, roleBusyId, save, saving,

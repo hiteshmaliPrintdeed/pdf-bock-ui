@@ -319,6 +319,36 @@ export function resolveShadowSuggestion(
   return jpost<DocumentView>(`/documents/${docId}/blocks/${blockId}/shadow`, { action });
 }
 
+/** How many fields an Illustrator file's texts matched, and how many shadows were set from it. */
+export interface ShadowMatch {
+  matched: number;
+  updated: number;
+}
+
+/**
+ * Upload the .ai file a PDF document was made from and copy its exact shadow settings onto the fields
+ * lying where its texts are. Rejects with the server's reason (wrong page size, unreadable file…).
+ */
+export async function attachShadowSource(
+  docId: string,
+  file: File,
+): Promise<DocumentView & { shadow_match: ShadowMatch }> {
+  const post = async <T,>(path: string, body?: unknown): Promise<T> => {
+    const r = await fetch(API_BASE + path, {
+      method: "POST",
+      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (r.ok) return r.json() as Promise<T>;
+    const detail = await r.json().then((d: { detail?: unknown }) => d.detail).catch(() => null);
+    throw new Error(typeof detail === "string" ? detail : `POST ${path} -> ${r.status}`);
+  };
+  const created = await post<{ upload: { url: string } }>(`/documents/${docId}/shadow-source`, { filename: file.name });
+  const put = await fetch(created.upload.url, { method: "PUT", body: file });
+  if (!put.ok) throw new Error(`upload PUT -> ${put.status}`);
+  return post(`/documents/${docId}/shadow-source/registered`);
+}
+
 /* ── preview ───────────────────────────────────────────────────────────── */
 export type PreviewVariant = "original" | "cleaned" | "personalized";
 
