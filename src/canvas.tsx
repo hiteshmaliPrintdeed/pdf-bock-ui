@@ -713,7 +713,9 @@ export function CanvasStage() {
   const pages = pageView === "split" && doc && doc.page_count > 1 ? [page, Math.min(page + 1, doc.page_count - 1)].filter((p, i, a) => a.indexOf(p) === i) : [page];
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col items-center justify-start overflow-auto bg-[var(--bg-app)] p-4 gap-3">
+    // "safe" centering: centred while it fits, start-aligned once a zoomed page is wider than the view —
+    // plain centering would push the page's left part past the scroll origin, where it can't be reached.
+    <div className="flex-1 min-h-0 flex flex-col items-center-safe justify-start overflow-auto bg-[var(--bg-app)] p-4 gap-3">
       <CanvasToolbar />
       {live ? <RoleLegend /> : null}
       {phase === "processing" || phase === "uploading" ? (
@@ -725,7 +727,7 @@ export function CanvasStage() {
       {live ? (
         // mt-12 reserves a clear band above the page so a floating field/align bar anchored above a
         // top-row block lands in empty space, not over the legend/toolbar or other blocks.
-        <div className="flex items-start justify-center gap-4 w-full mt-12">
+        <div className="flex items-start justify-center-safe gap-4 w-full mt-12">
           {pages.map((p) => <PageCard key={p} pageIndex={p} />)}
         </div>
       ) : (
