@@ -170,6 +170,9 @@ export interface DocumentView {
   //    older backend response and the static mock both stay valid) ──
   font_requirements?: FontRequirement[];
   fonts_ready?: boolean;
+  // ── IDML only: the exported PDF used as the artwork, and linked pictures nobody supplied ──
+  artwork_pdf_key?: string | null;
+  missing_links?: string[];
 }
 
 export interface FontAsset {
@@ -189,9 +192,10 @@ export interface FontAsset {
 export interface ExportJob {
   id: string;
   document_id: string;
-  status: "queued" | "running" | "ready" | "failed";
+  status: "queued" | "running" | "ready" | "failed" | "blocked";
   error?: string | null;
   download_url?: string | null;
+  blocked?: ExportBlockedBlock[];
 }
 
 /* ── low-level helpers ─────────────────────────────────────────────────── */
@@ -333,20 +337,33 @@ export async function attachShadowSource(
   docId: string,
   file: File,
 ): Promise<DocumentView & { shadow_match: ShadowMatch }> {
-  const post = async <T,>(path: string, body?: unknown): Promise<T> => {
-    const r = await fetch(API_BASE + path, {
+  return attachFile(`/documents/${docId}/shadow-source`, file);
+}
+
+/**
+ * Give an IDML document the PDF exported from InDesign as its artwork. The server then detects the fields
+ * again (poll with waitForDocument). Rejects with the server's reason when the PDF isn't this document's.
+ */
+export function attachArtworkPdf(docId: string, file: File): Promise<DocumentView> {
+  return attachFile(`/documents/${docId}/artwork-pdf`, file);
+}
+
+/** Two-step attachment: reserve an upload at `path`, PUT the file, then register it. */
+async function attachFile<R>(path: string, file: File): Promise<R> {
+  const post = async <T,>(url: string, body?: unknown): Promise<T> => {
+    const r = await fetch(API_BASE + url, {
       method: "POST",
       headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     if (r.ok) return r.json() as Promise<T>;
     const detail = await r.json().then((d: { detail?: unknown }) => d.detail).catch(() => null);
-    throw new Error(typeof detail === "string" ? detail : `POST ${path} -> ${r.status}`);
+    throw new Error(typeof detail === "string" ? detail : `POST ${url} -> ${r.status}`);
   };
-  const created = await post<{ upload: { url: string } }>(`/documents/${docId}/shadow-source`, { filename: file.name });
+  const created = await post<{ upload: { url: string } }>(path, { filename: file.name });
   const put = await fetch(created.upload.url, { method: "PUT", body: file });
   if (!put.ok) throw new Error(`upload PUT -> ${put.status}`);
-  return post(`/documents/${docId}/shadow-source/registered`);
+  return post<R>(`${path}/registered`);
 }
 
 /* ── preview ───────────────────────────────────────────────────────────── */
@@ -402,7 +419,7 @@ export async function waitForExport(jobId: string, timeoutMs = 120_000): Promise
   // eslint-disable-next-line no-constant-condition
   while (true) {
     const j = await getExport(jobId);
-    if (j.status === "ready" || j.status === "failed") return j;
+    if (j.status === "ready" || j.status === "failed" || j.status === "blocked") return j;
     if (Date.now() - start > timeoutMs) throw new Error("export timed out");
     await new Promise((r) => setTimeout(r, 700));
   }

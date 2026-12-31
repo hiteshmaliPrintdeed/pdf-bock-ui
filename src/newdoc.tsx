@@ -45,7 +45,7 @@ export function StartChoices({ onScratch, onUpload, large }: { onScratch: () => 
         large={large}
         icon={<Upload size={17} />}
         title="Upload a file"
-        text="Detect blocks in a PDF, AI or IDML file."
+        text="Detect blocks in a PDF, AI or IDML file, or an InDesign package (.zip)."
         onClick={onUpload}
       />
     </div>

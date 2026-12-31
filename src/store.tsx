@@ -7,6 +7,7 @@ import {
 import {
   uploadDocument, waitForDocument, getDocument, saveBlocks, startExport, waitForExport,
   reclassifyBlock, resetBlock, colorToCss, createBlankDocument, resolveShadowSuggestion, attachShadowSource,
+  attachArtworkPdf,
   resolveFonts as apiResolveFonts, assignFont as apiAssignFont, createFont, registerFont, listFonts,
   type DocumentView, type DetectedBlock, type BlockRolePatch, type ExportBlockedPayload,
   type FontRequirement, type FontAsset, type PreviewVariant, type BlankDocumentSpec,
@@ -186,6 +187,12 @@ export interface DocStore {
   matchingShadows: boolean;
   /** Outcome of the last matchShadows on this document (null before one). */
   shadowMatchNote: { ok: boolean; text: string } | null;
+  // ── IDML artwork ──
+  /** Use the PDF exported from InDesign as this IDML's artwork. Fields are detected again: edits are lost. */
+  attachArtwork: (file: File) => Promise<void>;
+  attachingArtwork: boolean;
+  /** Why the last PDF was not used on this document (null when none was refused). */
+  artworkError: string | null;
   updateField: (id: string, patch: Partial<DetectedBlock>) => void;
   reclassify: (id: string, patch: BlockRolePatch) => Promise<void>;
   resetRole: (id: string) => Promise<void>;
@@ -296,6 +303,8 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const [lastShadow, setLastShadow] = useState<TextShadow>(DEFAULT_SHADOW);
   const [matchingShadows, setMatchingShadows] = useState(false);
   const [shadowMatchNote, setShadowMatchNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [attachingArtwork, setAttachingArtwork] = useState(false);
+  const [artworkError, setArtworkError] = useState<string | null>(null);
   const fontLibraryRef = useRef<FontAsset[]>([]);
   const safeMarginRef = useRef<number | null>(0.125);
   useEffect(() => { fontLibraryRef.current = fontLibrary; }, [fontLibrary]);
@@ -336,6 +345,22 @@ export function DocProvider({ children }: { children: ReactNode }) {
   }, [selectOne]);
 
   const upload = useCallback((file: File) => ingest(() => uploadDocument(file)), [ingest]);
+
+  const attachArtwork = useCallback(async (file: File) => {
+    const id = docRef.current?.id;
+    if (!id) return;
+    setAttachingArtwork(true);
+    setArtworkError(null);
+    try {
+      await attachArtworkPdf(id, file); // a PDF that doesn't match is refused here: the document stays as it is
+      if (docRef.current?.id === id) await ingest(async () => id);
+    } catch (e) {
+      if (docRef.current?.id === id) setArtworkError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAttachingArtwork(false);
+    }
+  }, [ingest]);
+  useEffect(() => { setArtworkError(null); }, [doc?.id]);
 
   const createBlank = useCallback(
     (spec: BlankDocumentSpec) => ingest(async () => (await createBlankDocument(spec)).id),
@@ -742,6 +767,11 @@ export function DocProvider({ children }: { children: ReactNode }) {
       if (job.status === "ready" && job.download_url) {
         setExportPhase("ready");
         setExportUrl(job.download_url);
+      } else if (job.status === "blocked") {
+        const payload = { error: job.error ?? "Export blocked", blocked: job.blocked ?? [] };
+        setExportBlocked(payload);
+        setExportPhase("failed");
+        setError(payload.error);
       } else {
         setExportPhase("failed");
         setError(job.error ?? "export failed");
@@ -873,6 +903,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
     selectedId, setSelectedId: selectOne, upload, updateField,
     createBlank, newDocOpen, setNewDocOpen, lastShadow, applyShadow, resolveShadow,
     matchShadows, matchingShadows, shadowMatchNote,
+    attachArtwork, attachingArtwork, artworkError,
     selectedIds, toggleSelect, selectAll, clearSelection, applyBatchEdit,
     addBlock, duplicateBlock, copySelected, pasteClipboard, deleteBlocks, uploadLibraryFont,
     reclassify, resetRole, refresh, roleBusyId, save, saving,

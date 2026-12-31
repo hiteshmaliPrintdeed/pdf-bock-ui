@@ -1379,7 +1379,7 @@ export function CanvasStage() {
               {showStart ? (
                 // First-run choices over the sample artwork: start a blank page or upload a file.
                 <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-white/85 backdrop-blur-[1px] p-4">
-                  <input ref={fileRef} type="file" accept=".pdf,.ai,.idml" className="hidden" onChange={onPick} />
+                  <input ref={fileRef} type="file" accept=".pdf,.ai,.idml,.zip" className="hidden" onChange={onPick} />
                   <div className="font-bold text-[14px]">Start a document</div>
                   <StartChoices large onScratch={() => setNewDocOpen(true)} onUpload={() => fileRef.current?.click()} />
                 </div>

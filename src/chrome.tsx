@@ -228,7 +228,7 @@ export function FileTabBar() {
 
   return (
     <div className="relative flex items-center min-h-10 px-2 bg-white border-b border-[var(--border)] gap-1">
-      <input ref={fileRef} type="file" accept=".pdf,.ai,.idml" className="hidden" onChange={onPick} />
+      <input ref={fileRef} type="file" accept=".pdf,.ai,.idml,.zip" className="hidden" onChange={onPick} />
       {merged ? <GraphXLogo /> : null}
 
       <div className="flex items-center gap-1.5 h-7 pl-2 pr-1.5 min-w-0 bg-[var(--accent-soft)] border border-[var(--accent-border)] rounded-[var(--radius-control)] max-w-[110px] sm:max-w-[180px] lg:max-w-[200px] xl:max-w-[260px]">

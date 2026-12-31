@@ -1,10 +1,10 @@
 // The five section panels that fill the left column.
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   RotateCw, Type, Image as ImageIcon, X,
   Plus, CircleCheck, Clock, Package, FileText, Database, ChevronRight, Upload, Download,
   FilePlus2, FlaskConical, ListChecks, Link2, Layers, StickyNote, Webhook, ArrowRightCircle,
-  AlertTriangle,
+  AlertTriangle, Loader2,
 } from "lucide-react";
 import {
   Button, IconButton, Checkbox, Toggle, Select, SearchInput, Card, SectionLabel, Badge, cn,
@@ -66,7 +66,7 @@ function FieldRow({ field, selected, onSelect, onToggleExport }: { field: Field;
 
 /** Banner surfaced when the last export returned HTTP 409 (blocks need review). */
 function ExportBlockedBanner({ onSelect }: { onSelect: (id: string) => void }) {
-  const { exportBlocked, clearExportBlocked, fontsBlocking, setInspectorTab } = useDoc();
+  const { doc, exportBlocked, clearExportBlocked, fontsBlocking, setInspectorTab } = useDoc();
   if (!exportBlocked) return null;
   return (
     <div className="m-3 mb-0 flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-[#f3c6c3] bg-[#fdeceb] p-2.5">
@@ -79,8 +79,10 @@ function ExportBlockedBanner({ onSelect }: { onSelect: (id: string) => void }) {
         {exportBlocked.blocked.map((b) => (
           <button
             key={b.block_id}
+            // a missing picture or font is listed here too, and has no block to select
+            disabled={!doc?.blocks.some((x) => x.id === b.block_id)}
             onClick={() => onSelect(b.block_id)}
-            className="text-left rounded-[var(--radius-control)] border border-[#f3c6c3] bg-white px-2 py-1.5 hover:bg-[#fff6f5]"
+            className="text-left rounded-[var(--radius-control)] border border-[#f3c6c3] bg-white px-2 py-1.5 enabled:hover:bg-[#fff6f5]"
           >
             <div className="text-[12px] font-semibold" style={{ fontFamily: "var(--mono)" }}>{b.name}</div>
             {b.reasons.map((r, i) => (
@@ -111,6 +113,64 @@ function ExportBlockedBanner({ onSelect }: { onSelect: (id: string) => void }) {
   );
 }
 
+/**
+ * What an IDML file can't show on its own: the pictures it only links to (they block Generate) and other
+ * notes from reading it. The PDF exported from InDesign supplies all of it.
+ */
+function IdmlArtworkBanner() {
+  const { doc, attachArtwork, attachingArtwork, artworkError, canUndo } = useDoc();
+  const fileRef = useRef<HTMLInputElement>(null);
+  if (!doc || doc.kind !== "idml" || doc.status !== "ready") return null;
+  const missing = doc.missing_links ?? [];
+  const notes = doc.warnings ?? [];
+  if (missing.length === 0 && notes.length === 0) return null;
+  const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // so the same file can be picked again
+    if (!file) return;
+    if (canUndo && !window.confirm("The fields are detected again from the PDF, so your edits will be lost. Continue?")) return;
+    void attachArtwork(file);
+  };
+  return (
+    <div className="m-3 mb-0 flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-[#f0dcae] bg-[#fdf3e2] p-2.5 text-[12px] text-[#8a6316]">
+      {missing.length > 0 ? (
+        <>
+          <div className="flex items-start gap-2 text-[12.5px] font-semibold">
+            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+            {missing.length === 1 ? "1 picture is missing" : `${missing.length} pictures are missing`}
+          </div>
+          <ul className="max-h-28 overflow-y-auto">
+            {missing.map((name) => (
+              <li key={name} className="break-all" style={{ fontFamily: "var(--mono)" }}>{name}</li>
+            ))}
+          </ul>
+          <div className="leading-snug">
+            An IDML file only links to its pictures. Attach the PDF exported from InDesign, or upload the package
+            folder as a .zip. You can't generate until then.
+          </div>
+        </>
+      ) : null}
+      {notes.length > 0 ? (
+        <details open={missing.length === 0}>
+          <summary className="cursor-pointer font-semibold">{notes.length} note{notes.length === 1 ? "" : "s"} about this file</summary>
+          <ul className="mt-1 max-h-40 list-disc overflow-y-auto pl-4 leading-snug">
+            {notes.map((n) => <li key={n} className="break-words">{n}</li>)}
+          </ul>
+        </details>
+      ) : null}
+      {doc.artwork_pdf_key ? null : (
+        <>
+          <input ref={fileRef} type="file" accept=".pdf" className="hidden" onChange={onPick} />
+          <Button className="self-start" variant="default" size="sm" disabled={attachingArtwork} onClick={() => fileRef.current?.click()}>
+            {attachingArtwork ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />} Attach PDF
+          </Button>
+        </>
+      )}
+      <div role="status" className="leading-snug text-[var(--danger)] empty:hidden">{attachingArtwork ? null : artworkError}</div>
+    </div>
+  );
+}
+
 export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | null; onSelect: (id: string) => void }) {
   const { doc, fields, page, updateField } = useDoc();
   const [showAll, setShowAll] = useState(false);
@@ -122,12 +182,16 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
   const hiddenCount = live ? listable.filter((f) => f.hiddenRole).length : 0;
   const base = live ? (showAll ? listable : listable.filter((f) => !f.hiddenRole)) : FIELDS;
   const q = query.trim().toLowerCase();
-  const list = q ? base.filter((f) => f.name.toLowerCase().includes(q)) : base;
+  const found = q ? base.filter((f) => f.name.toLowerCase().includes(q)) : base;
+  // Blocks not exported to OPS stay part of the artwork: listed apart, and can be switched back on there.
+  const list = live ? found.filter((f) => f.exported) : found;
+  const leftOut = live ? found.filter((f) => !f.exported) : [];
   const pageLabel = live ? `${list.length} on page ${page + 1}` : CARD.shown;
   return (
     <div className="@container flex flex-col h-full min-w-0">
       <PanelHead title="Fields" count={pageLabel} />
       <ExportBlockedBanner onSelect={onSelect} />
+      <IdmlArtworkBanner />
       <div className="p-3 flex flex-col gap-2.5 border-b border-[var(--border-hair)]">
         <SearchInput placeholder="Find a field" value={query} onChange={setQuery} />
         {live && hiddenCount > 0 ? (
@@ -144,7 +208,7 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
           <span className="ml-auto text-[var(--faint)] font-normal">{list.length} field{list.length === 1 ? "" : "s"}</span>
         </div>
         {list.length === 0 && live ? (
-          <div className="px-3 py-4 text-[12px] text-[var(--faint)]">No blocks on this page.</div>
+          <div className="px-3 py-4 text-[12px] text-[var(--faint)]">{leftOut.length > 0 ? "No exported blocks on this page." : "No blocks on this page."}</div>
         ) : null}
         {list.map((f) => (
           <FieldRow
@@ -156,10 +220,21 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
           />
         ))}
 
-        <div className="flex items-center gap-2 px-3 h-8 bg-[var(--surface-2)] text-[12px] text-[var(--muted)] font-semibold mt-1">
-          Left out <Badge tone="neutral">{LEFT_OUT.length}</Badge>
-        </div>
-        {LEFT_OUT.map((o) => (
+        {!live || leftOut.length > 0 ? (
+          <div className="flex items-center gap-2 px-3 h-8 bg-[var(--surface-2)] text-[12px] text-[var(--muted)] font-semibold mt-1">
+            Left out <Badge tone="neutral">{live ? leftOut.length : LEFT_OUT.length}</Badge>
+          </div>
+        ) : null}
+        {leftOut.map((f) => (
+          <FieldRow
+            key={f.id}
+            field={f}
+            selected={f.id === selectedId}
+            onSelect={() => onSelect(f.id)}
+            onToggleExport={(v) => updateField(f.id, { exported: v })}
+          />
+        ))}
+        {(live ? [] : LEFT_OUT).map((o) => (
           <div key={o.id} className="flex items-center gap-2 pl-3 pr-2 h-9 hover:bg-[var(--surface-2)]">
             <ImageIcon size={15} className="text-[var(--faint)]" />
             <span style={{ fontFamily: "var(--mono)" }} className="text-[13px] text-[var(--muted)]">{o.label}</span>
