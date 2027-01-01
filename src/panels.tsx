@@ -4,7 +4,7 @@ import {
   RotateCw, Type, Image as ImageIcon, X,
   Plus, CircleCheck, Clock, Package, FileText, Database, ChevronRight, Upload, Download,
   FilePlus2, FlaskConical, ListChecks, Link2, Layers, StickyNote, Webhook, ArrowRightCircle,
-  AlertTriangle, Loader2,
+  AlertTriangle, Loader2, ScanText,
 } from "lucide-react";
 import {
   Button, IconButton, Checkbox, Toggle, Select, SearchInput, Card, SectionLabel, Badge, cn,
@@ -13,6 +13,7 @@ import {
   FIELDS, LEFT_OUT, CARD, PREP_SUMMARY, NOT_READY, FILE_PREFLIGHT, REVIEWERS_SEE, FONTS_USED, type Field,
 } from "./mock";
 import { useDoc } from "./store";
+import { issueText } from "./issues";
 
 function PanelHead({ title, count, actions }: { title: string; count?: string; actions?: ReactNode }) {
   return (
@@ -43,7 +44,7 @@ function FieldRow({ field, selected, onSelect, onToggleExport }: { field: Field;
         <Checkbox checked={field.exported} title="Export to OPS" onChange={onToggleExport} />
       </span>
       <span className="relative flex items-center text-[var(--muted)]">
-        <Type size={15} />
+        {field.kind === "image" ? <ImageIcon size={15} /> : <Type size={15} />}
         {field.issues > 0 && <span className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--danger)]" />}
       </span>
       <span className="font-[var(--mono)] text-[13px] bg-[var(--surface-2)] border border-[var(--border-hair)] rounded-[2px] px-1.5 py-0.5 truncate" style={{ fontFamily: "var(--mono)" }}>
@@ -86,7 +87,7 @@ function ExportBlockedBanner({ onSelect }: { onSelect: (id: string) => void }) {
           >
             <div className="text-[12px] font-semibold" style={{ fontFamily: "var(--mono)" }}>{b.name}</div>
             {b.reasons.map((r, i) => (
-              <div key={i} className="text-[11.5px] text-[var(--muted)] leading-snug">• {r}</div>
+              <div key={i} className="text-[11.5px] text-[var(--muted)] leading-snug">• {issueText(r)}</div>
             ))}
           </button>
         ))}
@@ -100,7 +101,7 @@ function ExportBlockedBanner({ onSelect }: { onSelect: (id: string) => void }) {
             <div key={r.key} className="rounded-[var(--radius-control)] border border-[#f3c6c3] bg-white px-2 py-1.5">
               <div className="text-[12px] font-semibold" style={{ fontFamily: "var(--mono)" }}>{r.display_name}</div>
               {r.reasons.map((reason, i) => (
-                <div key={i} className="text-[11.5px] text-[var(--muted)] leading-snug">• {reason}</div>
+                <div key={i} className="text-[11.5px] text-[var(--muted)] leading-snug">• {issueText(reason)}</div>
               ))}
             </div>
           ))}
@@ -171,8 +172,42 @@ function IdmlArtworkBanner() {
   );
 }
 
+/**
+ * Text that is part of a picture is not a field. This says so when a page has no other text, and reads the
+ * pictures' text when asked to.
+ */
+function PictureTextBanner() {
+  const { doc, fields, page, findText, findingText, findTextNote } = useDoc();
+  if (!doc || doc.kind === "idml" || doc.origin === "scratch" || doc.status !== "ready") return null;
+  if (doc.picture_pages && !doc.picture_pages.includes(page)) return null;
+  const noText = !fields.some((f) => f.kind !== "image");
+  return (
+    <div className={cn(
+      "m-3 mb-0 flex flex-col gap-1.5 rounded-[var(--radius-card)] border p-2.5 text-[12px] leading-snug",
+      noText ? "border-[#f0dcae] bg-[#fdf3e2] text-[#8a6316]" : "border-[var(--border-hair)] bg-[var(--surface-2)] text-[var(--muted)]",
+    )}>
+      {noText ? (
+        <div className="flex items-start gap-2">
+          <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+          This page has no live text. Any words you see are part of a picture.
+        </div>
+      ) : null}
+      <Button
+        className="self-start" variant="default" size="sm" disabled={findingText}
+        title="Reads the words inside pictures and adds them as fields that are switched off"
+        onClick={() => void findText()}
+      >
+        {findingText ? <Loader2 size={13} className="animate-spin" /> : <ScanText size={13} />} Find text in picture
+      </Button>
+      <div role="status" className={cn("empty:hidden", findTextNote && !findTextNote.ok && !noText ? "text-[var(--muted)]" : "")}>
+        {findingText ? "Reading the pictures…" : findTextNote?.text}
+      </div>
+    </div>
+  );
+}
+
 export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | null; onSelect: (id: string) => void }) {
-  const { doc, fields, page, updateField } = useDoc();
+  const { doc, fields, page, applyFieldEdit } = useDoc();
   const [showAll, setShowAll] = useState(false);
   const [query, setQuery] = useState("");
   const live = !!doc;
@@ -192,6 +227,7 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
       <PanelHead title="Fields" count={pageLabel} />
       <ExportBlockedBanner onSelect={onSelect} />
       <IdmlArtworkBanner />
+      <PictureTextBanner />
       <div className="p-3 flex flex-col gap-2.5 border-b border-[var(--border-hair)]">
         <SearchInput placeholder="Find a field" value={query} onChange={setQuery} />
         {live && hiddenCount > 0 ? (
@@ -216,7 +252,7 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
             field={f}
             selected={f.id === selectedId}
             onSelect={() => onSelect(f.id)}
-            onToggleExport={live ? (v) => updateField(f.id, { exported: v }) : undefined}
+            onToggleExport={live ? (v) => applyFieldEdit(f.id, { exported: v }) : undefined}
           />
         ))}
 
@@ -231,7 +267,7 @@ export function FieldsPanel({ selectedId, onSelect }: { selectedId: string | nul
             field={f}
             selected={f.id === selectedId}
             onSelect={() => onSelect(f.id)}
-            onToggleExport={(v) => updateField(f.id, { exported: v })}
+            onToggleExport={(v) => applyFieldEdit(f.id, { exported: v })}
           />
         ))}
         {(live ? [] : LEFT_OUT).map((o) => (

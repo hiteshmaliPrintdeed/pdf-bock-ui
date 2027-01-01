@@ -14,7 +14,7 @@ import {
   AlignHorizontalJustifyStart, AlignHorizontalJustifyCenter, AlignHorizontalJustifyEnd,
   AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd,
   AlignHorizontalDistributeCenter, AlignVerticalDistributeCenter, SquarePlus,
-  AlertTriangle, Undo2, Redo2, Loader2, Blend, SquareDashedMousePointer,
+  AlertTriangle, Undo2, Redo2, Loader2, Blend, SquareDashedMousePointer, Image as ImageIcon,
 } from "lucide-react";
 import { IconButton, MenuItem, MoreMenu, Select, cn, capturePointer } from "./ui";
 import { FIELDS, CARD, type Field } from "./mock";
@@ -578,13 +578,18 @@ const BADGE_HIT = "before:absolute before:-inset-[10px] before:content-['']";
 /** One block's overlay. Presentational: the stage's gesture controller finds it by `data-block-id`
  *  (and a handle by `data-handle`) and previews a drag by writing its box styles directly. */
 const FieldOverlay = memo(function FieldOverlay({
-  field, selected, soloTools, scale, showText, coarse,
+  field, selected, soloTools, scale, showText, coarse, pictureUrl,
 }: {
   field: Field; selected: boolean; soloTools: boolean; scale: number; showText: boolean; coarse: boolean;
+  /** The original page, to show a picture that was taken out of the artwork in its field. */
+  pictureUrl?: string;
 }) {
   const color = field.roleColor ?? "var(--accent)";
   const soft = field.roleSoft ?? "var(--accent-soft)";
   const locked = !!field.locked;
+  const isImage = field.kind === "image";
+  const solid = selected || locked || (isImage && field.exported);
+  const pic = pictureUrl ? field.pictureBox : undefined;
   return (
     <div
       role="button"
@@ -596,16 +601,33 @@ const FieldOverlay = memo(function FieldOverlay({
       className={cn("absolute group touch-none", locked ? "cursor-default" : "cursor-grab", selected ? "z-10" : "z-0")}
       style={{ left: `${field.box.x}%`, top: `${field.box.y}%`, width: `${field.box.w}%`, height: `${field.box.h}%` }}
     >
+      {pic ? (
+        <span className="absolute inset-0 overflow-hidden pointer-events-none">
+          <img
+            src={pictureUrl} alt="" draggable={false} className="absolute max-w-none select-none"
+            style={{
+              width: `${10000 / pic.w}%`, height: `${10000 / pic.h}%`,
+              left: `${(-pic.x / pic.w) * 100}%`, top: `${(-pic.y / pic.h) * 100}%`,
+            }}
+          />
+        </span>
+      ) : null}
       <span
         className="absolute inset-0 rounded-[1px]"
         style={{
           borderColor: color,
-          borderWidth: selected ? 2 : 1,
-          borderStyle: selected || locked ? "solid" : "dashed",
-          background: selected ? soft : "transparent",
-          opacity: selected || locked ? 1 : 0.7,
+          borderWidth: selected || isImage ? 2 : 1,
+          borderStyle: solid ? "solid" : "dashed",
+          background: selected && !isImage ? soft : "transparent",
+          opacity: solid || isImage ? 1 : 0.7,
         }}
       />
+      {isImage ? (
+        <span
+          className="absolute bottom-0 left-0 inline-flex items-center gap-1 h-4 px-1.5 rounded-tr-[3px] text-white text-[9px] font-bold whitespace-nowrap pointer-events-none"
+          style={{ background: color }}
+        ><ImageIcon size={9} /> {field.exported ? "Picture" : "Picture, left out"}</span>
+      ) : null}
       {showText && field.kind !== "image" && (field.value || field.name) ? <OverlayText field={field} scale={scale} /> : null}
       {locked && (
         <span className={cn("absolute -top-1.5 -left-1.5 h-4 w-4 rounded-full text-white flex items-center justify-center shadow", coarse && BADGE_HIT)} style={{ background: color }} title="Locked artwork — preserved, not an editable field">
@@ -641,6 +663,7 @@ const FieldOverlay = memo(function FieldOverlay({
  *  cleaned substrate is still being (re)built the endpoint 404s, so we keep the original backdrop and
  *  retry with backoff, flagging `building` for a hint. Aborts stale fetches on variant/page change. */
 function useBackdrop(docId: string | undefined, page: number, variant: PreviewVariant, originalUrl: string | null) {
+  const { cleanupRev, syncCleanup } = useDoc(); // a save that changes the cleaned artwork fetches it again
   const [url, setUrl] = useState<string | null>(originalUrl);
   const [building, setBuilding] = useState(false);
   useEffect(() => {
@@ -648,6 +671,7 @@ function useBackdrop(docId: string | undefined, page: number, variant: PreviewVa
     const ctrl = new AbortController();
     let cancelled = false;
     const delays = [0, 600, 1200, 2000, 3000, 4000, 5000]; // ~16s of retries while the substrate builds
+    let waited = false;
     (async () => {
       for (let i = 0; i < delays.length; i++) {
         if (cancelled) return;
@@ -655,10 +679,14 @@ function useBackdrop(docId: string | undefined, page: number, variant: PreviewVa
         if (cancelled) return;
         try {
           const r = await fetch(`${API_BASE}/documents/${docId}/preview?page=${page}&variant=${variant}`, { signal: ctrl.signal });
-          if (r.status === 404) { setBuilding(true); setUrl(originalUrl); continue; } // not ready → retry
+          if (r.status === 404) { waited = true; setBuilding(true); setUrl(originalUrl); continue; } // not ready → retry
           if (!r.ok) throw new Error(String(r.status));
           const j = (await r.json()) as { url: string };
-          if (!cancelled) { setUrl(j.url); setBuilding(false); }
+          if (!cancelled) {
+            setUrl(j.url);
+            setBuilding(false);
+            if (waited) void syncCleanup();
+          }
           return;
         } catch (e) {
           if ((e as Error).name === "AbortError") return;
@@ -669,7 +697,7 @@ function useBackdrop(docId: string | undefined, page: number, variant: PreviewVa
       if (!cancelled) setBuilding(false); // gave up → leave original as the fallback
     })();
     return () => { cancelled = true; ctrl.abort(); };
-  }, [docId, page, variant, originalUrl]);
+  }, [docId, page, variant, originalUrl, cleanupRev, syncCleanup]);
   return { url, building };
 }
 
@@ -737,7 +765,9 @@ const PageCard = memo(function PageCard({ pageIndex, scale, coarse }: { pageInde
   const textBackdrop = previewVariant === "cleaned" || previewVariant === "personalized";
 
   // Absorbed shadow layers (roles.isShadowLayer) belong to their parent's shadow: no overlay, badge or hit target.
-  const fields = allFields.filter((f) => f.page === pageIndex && !f.shadowLayer);
+  // Pictures come first, so text printed over one stays on top and clickable.
+  const fields = allFields.filter((f) => f.page === pageIndex && !f.shadowLayer)
+    .sort((a, b) => Number(b.kind === "image") - Number(a.kind === "image"));
   // Show the single-block tools (resize handles + floating toolbar) only for the primary block of a
   // single selection; a multi-selection shows the shared align bar instead.
   const single = selectedIds.length <= 1;
@@ -764,6 +794,7 @@ const PageCard = memo(function PageCard({ pageIndex, scale, coarse }: { pageInde
           scale={scale}
           showText={textBackdrop ? (!!f.exported && f.kind !== "image") : selectedIds.includes(f.id)}
           coarse={coarse}
+          pictureUrl={textBackdrop && f.exported && !building ? pv?.url : undefined}
         />
       ))}
       {showOverlays && (() => {

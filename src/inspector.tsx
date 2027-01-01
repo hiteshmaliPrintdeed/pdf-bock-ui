@@ -10,6 +10,7 @@ import { Button, IconButton, Checkbox, Select, Input, SegmentedControl, SectionL
 import { PRESET_GROUPS, type Field } from "./mock";
 import { CONTENT_ROLES, type Rect, type TextShadow, type DetectedBlock } from "./api";
 import { ROLE_META } from "./roles";
+import { issueText } from "./issues";
 import { useDoc, hasShadowSuggestion, shadowable, colorToRgba } from "./store";
 import { FontsTab } from "./fonts";
 import {
@@ -566,7 +567,8 @@ function FieldTab({ field }: { field: Field }) {
     applyFieldEdit(field.id, { color: { space: "rgb", values: hexToRgb01(hex) } });
   const whenLong = (field as Field & { fitting?: "asis" | "cutoff" | "shrink" }).fitting ?? "asis";
   const align = field.align ?? "left";
-  const lowConf = field.confidence != null && field.confidence < 0.7;
+  const isPicture = !!field.pictureBox;
+  const lowConf = !isPicture && field.confidence != null && field.confidence < 0.7;
   const pageBox = doc?.pages[field.page ?? 0];
   const pageW = pageBox?.width_pt || 0;
   const pageH = pageBox?.height_pt || 0;
@@ -586,8 +588,15 @@ function FieldTab({ field }: { field: Field }) {
             </div>
           ) : null}
           {(field.issueList ?? []).map((m, i) => (
-            <div key={i} className="text-[12px] text-[var(--danger)]">• {m}</div>
+            <div key={i} className="text-[12px] text-[var(--danger)]">• {issueText(m)}</div>
           ))}
+        </div>
+      ) : null}
+      {isPicture ? (
+        <div className="rounded-[var(--radius-card)] border border-[#c9d8f6] bg-[#eaf0fc] p-2.5 text-[12px] leading-snug text-[#2f5fd0]">
+          {field.exported
+            ? "Customers can replace this picture. The original is taken out of the artwork."
+            : "This picture is part of the artwork. Switch on \"Export this block to OPS\" if customers may replace it."}
         </div>
       ) : null}
       {live && field.role ? <RoleSection field={field} /> : null}
@@ -595,7 +604,7 @@ function FieldTab({ field }: { field: Field }) {
         <Checkbox
           checked={field.exported}
           title="Export to OPS"
-          onChange={(v) => live && updateField(field.id, { exported: v })}
+          onChange={(v) => live && applyFieldEdit(field.id, { exported: v })}
         /> Export this block to OPS
       </label>
 

@@ -13,6 +13,7 @@ import {
   type FontAsset, type FontRequirement, type FontValidation,
 } from "./api";
 import { useDoc } from "./store";
+import { issueText } from "./issues";
 
 type Status = FontRequirement["status"];
 
@@ -101,7 +102,7 @@ function RequirementCard({ req }: { req: FontRequirement }) {
       {req.reasons.length > 0 && (
         <div className="flex flex-col gap-0.5">
           {req.reasons.map((r, i) => (
-            <div key={i} className="text-[11.5px] text-[var(--muted)] leading-snug">• {r}</div>
+            <div key={i} className="text-[11.5px] text-[var(--muted)] leading-snug">• {issueText(r)}</div>
           ))}
         </div>
       )}
@@ -188,7 +189,7 @@ function LibrarySection() {
                 </div>
                 <div className="text-[11px] text-[var(--faint)]">{f.glyph_count} glyphs · {f.units_per_em} upm</div>
                 {(v?.reasons ?? f.validation_reasons ?? []).map((r, i) => (
-                  <div key={i} className="text-[11.5px] text-[var(--danger)] leading-snug">• {r}</div>
+                  <div key={i} className="text-[11.5px] text-[var(--danger)] leading-snug">• {issueText(r)}</div>
                 ))}
               </Card>
             );

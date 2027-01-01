@@ -64,6 +64,8 @@ export interface Field {
   shadowOf?: string | null;
   /** a confirmed absorbed shadow layer (roles.isShadowLayer): no overlay, badge or selection */
   shadowLayer?: boolean;
+  /** on a picture found in the artwork: where it is printed (% of the page) */
+  pictureBox?: FieldBox;
 }
 
 /** A text block's shadow, ready to paint: offsets in PDF points (multiply by px-per-pt). */

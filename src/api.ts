@@ -52,6 +52,8 @@ export interface DetectedBlock {
   kind: "text" | "image";
   page: number;
   rect: Rect;
+  /** Where the field was printed in the artwork; stays put when the field is moved. */
+  origin_rect?: Rect | null;
   text?: string | null;
   font?: string | null;
   size?: number | null;
@@ -162,6 +164,8 @@ export interface DocumentView {
   status: "uploaded" | "ingesting" | "detecting" | "ready" | "failed";
   page_count: number;
   pages: PageBox[];
+  /** Pages with a picture whose text can be read on request (missing on older documents: unknown). */
+  picture_pages?: number[] | null;
   blocks: DetectedBlock[];
   warnings: string[];
   error?: string | null;
@@ -348,22 +352,32 @@ export function attachArtworkPdf(docId: string, file: File): Promise<DocumentVie
   return attachFile(`/documents/${docId}/artwork-pdf`, file);
 }
 
+/**
+ * Read the text inside the document's pictures. What is found is added as fields that are not exported;
+ * existing fields stay as they are. Rejects with the server's reason.
+ */
+export function findPictureText(docId: string): Promise<DocumentView & { text_found: number }> {
+  return postOrReason(`/documents/${docId}/find-text`);
+}
+
+/** POST that rejects with the server's own explanation when it has one. */
+async function postOrReason<T>(url: string, body?: unknown): Promise<T> {
+  const r = await fetch(API_BASE + url, {
+    method: "POST",
+    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (r.ok) return r.json() as Promise<T>;
+  const detail = await r.json().then((d: { detail?: unknown }) => d.detail).catch(() => null);
+  throw new Error(typeof detail === "string" ? detail : `POST ${url} -> ${r.status}`);
+}
+
 /** Two-step attachment: reserve an upload at `path`, PUT the file, then register it. */
 async function attachFile<R>(path: string, file: File): Promise<R> {
-  const post = async <T,>(url: string, body?: unknown): Promise<T> => {
-    const r = await fetch(API_BASE + url, {
-      method: "POST",
-      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    if (r.ok) return r.json() as Promise<T>;
-    const detail = await r.json().then((d: { detail?: unknown }) => d.detail).catch(() => null);
-    throw new Error(typeof detail === "string" ? detail : `POST ${url} -> ${r.status}`);
-  };
-  const created = await post<{ upload: { url: string } }>(path, { filename: file.name });
+  const created = await postOrReason<{ upload: { url: string } }>(path, { filename: file.name });
   const put = await fetch(created.upload.url, { method: "PUT", body: file });
   if (!put.ok) throw new Error(`upload PUT -> ${put.status}`);
-  return post<R>(`${path}/registered`);
+  return postOrReason<R>(`${path}/registered`);
 }
 
 /* ── preview ───────────────────────────────────────────────────────────── */

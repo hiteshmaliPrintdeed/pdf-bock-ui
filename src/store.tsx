@@ -7,7 +7,7 @@ import {
 import {
   uploadDocument, waitForDocument, getDocument, saveBlocks, startExport, waitForExport,
   reclassifyBlock, resetBlock, colorToCss, createBlankDocument, resolveShadowSuggestion, attachShadowSource,
-  attachArtworkPdf,
+  attachArtworkPdf, findPictureText,
   resolveFonts as apiResolveFonts, assignFont as apiAssignFont, createFont, registerFont, listFonts,
   type DocumentView, type DetectedBlock, type BlockRolePatch, type ExportBlockedPayload,
   type FontRequirement, type FontAsset, type PreviewVariant, type BlankDocumentSpec,
@@ -73,6 +73,14 @@ export function libraryFontName(fa: FontAsset): string {
     || (fa.style && fa.style.toLowerCase() !== "regular" ? `${fa.family}-${fa.style}` : fa.family);
 }
 
+/** Issue tag of a picture found in the artwork: it says what the block is, not that something is wrong. */
+const PICTURE_TAG = "review_image";
+
+/** What the cleaned backdrop depends on: which fields are taken out of the artwork, and what is protected. */
+function cleanupKey(blocks: DetectedBlock[]): string {
+  return blocks.map((b) => `${b.id}${b.exported ? "+" : "-"}${b.protected ? "p" : ""}`).sort().join();
+}
+
 /** Blocks a shadow may be applied to: unlocked, unprotected text. */
 export function shadowable(b: DetectedBlock): boolean {
   return b.kind === "text" && !isLockedRole(b.content_role) && !b.protected;
@@ -96,6 +104,8 @@ function blockToField(
   const ph = page?.height_pt || 1;
   const paint = blockPaint(b);
   const meta = ROLE_META[b.content_role];
+  const issues = b.issues.filter((i) => i !== PICTURE_TAG);
+  const toBox = (r: Rect) => ({ x: (r.x / pw) * 100, y: (r.y / ph) * 100, w: (r.w / pw) * 100, h: (r.h / ph) * 100 });
   return {
     id: b.id,
     name: b.name,
@@ -103,14 +113,9 @@ function blockToField(
     kindLabel: b.kind === "image" ? "Picture" : "Text line",
     value: b.text ?? "",
     exported: b.exported,
-    issues: b.issues.length,
+    issues: issues.length,
     badge,
-    box: {
-      x: (b.rect.x / pw) * 100,
-      y: (b.rect.y / ph) * 100,
-      w: (b.rect.w / pw) * 100,
-      h: (b.rect.h / ph) * 100,
-    },
+    box: toBox(b.rect),
     rectPt: { x: b.rect.x, y: b.rect.y, w: b.rect.w, h: b.rect.h },
     font: b.font,
     size: b.size,
@@ -119,7 +124,7 @@ function blockToField(
     color: colorToCss(b.color),
     confidence: b.confidence,
     page: b.page,
-    issueList: b.issues,
+    issueList: issues,
     // content-role classification
     role: b.content_role,
     roleLabel: meta?.label ?? b.content_role,
@@ -140,6 +145,7 @@ function blockToField(
     shadow: b.kind === "text" ? shadowToField(b.shadow) : null,
     shadowOf: b.shadow_of ?? null,
     shadowLayer,
+    pictureBox: b.issues.includes(PICTURE_TAG) ? toBox(b.origin_rect ?? b.rect) : undefined,
   };
 }
 
@@ -193,6 +199,14 @@ export interface DocStore {
   attachingArtwork: boolean;
   /** Why the last PDF was not used on this document (null when none was refused). */
   artworkError: string | null;
+  /** Read the text inside the document's pictures; it is added as fields that are not exported. */
+  findText: () => Promise<void>;
+  findingText: boolean;
+  findTextNote: { ok: boolean; text: string } | null;
+  /** Counts the saves that changed which fields are taken out of the artwork (the cleaned page is redrawn). */
+  cleanupRev: number;
+  /** Take over what the redrawn artwork showed: fields that could not be cleaned, notes about them. */
+  syncCleanup: () => Promise<void>;
   updateField: (id: string, patch: Partial<DetectedBlock>) => void;
   reclassify: (id: string, patch: BlockRolePatch) => Promise<void>;
   resetRole: (id: string) => Promise<void>;
@@ -305,6 +319,9 @@ export function DocProvider({ children }: { children: ReactNode }) {
   const [shadowMatchNote, setShadowMatchNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [attachingArtwork, setAttachingArtwork] = useState(false);
   const [artworkError, setArtworkError] = useState<string | null>(null);
+  const [findingText, setFindingText] = useState(false);
+  const [findTextNote, setFindTextNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [cleanupRev, setCleanupRev] = useState(0);
   const fontLibraryRef = useRef<FontAsset[]>([]);
   const safeMarginRef = useRef<number | null>(0.125);
   useEffect(() => { fontLibraryRef.current = fontLibrary; }, [fontLibrary]);
@@ -360,7 +377,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
       setAttachingArtwork(false);
     }
   }, [ingest]);
-  useEffect(() => { setArtworkError(null); }, [doc?.id]);
+  useEffect(() => { setArtworkError(null); setFindTextNote(null); }, [doc?.id]);
 
   const createBlank = useCallback(
     (spec: BlankDocumentSpec) => ingest(async () => (await createBlankDocument(spec)).id),
@@ -418,6 +435,8 @@ export function DocProvider({ children }: { children: ReactNode }) {
 
   // Persist a block list with a monotonic save id: PUT replaces all blocks (latest-wins), and a stale
   // completed save (a newer edit already fired) must not own the saving/error UI.
+  const savedCleanup = useRef("");
+  useEffect(() => { savedCleanup.current = cleanupKey(docRef.current?.blocks ?? []); }, [doc?.id, doc?.status]);
   const persistBlocks = useCallback(async (blocks: DetectedBlock[]) => {
     const cur = docRef.current;
     if (!cur) return;
@@ -425,6 +444,11 @@ export function DocProvider({ children }: { children: ReactNode }) {
     setSaving(true);
     try {
       await saveBlocks(cur.id, blocks);
+      const key = cleanupKey(blocks);
+      if (docRef.current?.id === cur.id && key !== savedCleanup.current) {
+        savedCleanup.current = key;
+        setCleanupRev((n) => n + 1);
+      }
     } catch (e) {
       if (seq === saveSeqRef.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -694,6 +718,60 @@ export function DocProvider({ children }: { children: ReactNode }) {
       setMatchingShadows(false);
     }
   }, [snapshot, persistBlocks]);
+  const findText = useCallback(async () => {
+    const cur = docRef.current;
+    if (!cur) return;
+    setFindingText(true);
+    setFindTextNote(null);
+    try {
+      await persistBlocks(cur.blocks); // the server compares with the stored fields: send pending edits first
+      const view = await findPictureText(cur.id);
+      const now = docRef.current;
+      if (!now || now.id !== cur.id) return;
+      const known = new Set(cur.blocks.map((b) => b.id));
+      const added = view.blocks.filter((b) => !known.has(b.id));
+      if (added.length > 0) {
+        snapshot(now.blocks);
+        const blocks = [...now.blocks, ...added];
+        const next = { ...now, blocks };
+        docRef.current = next;
+        setDoc(next);
+        await persistBlocks(blocks); // keeps an edit made meanwhile
+      }
+      setFindTextNote({
+        ok: added.length > 0,
+        text: added.length > 0
+          ? `${added.length} text${added.length === 1 ? "" : "s"} found and listed under "Left out". Switch on what customers should edit, and check the spelling.`
+          : "No other text was found in the pictures.",
+      });
+    } catch (e) {
+      if (docRef.current?.id === cur.id) setFindTextNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setFindingText(false);
+    }
+  }, [snapshot, persistBlocks]);
+
+  const syncCleanup = useCallback(async () => {
+    const cur = docRef.current;
+    if (!cur) return;
+    try {
+      const stored = new Map((await getDocument(cur.id)).blocks.map((b) => [b.id, b]));
+      const now = docRef.current;
+      if (!now || now.id !== cur.id) return;
+      const next = {
+        ...now,
+        blocks: now.blocks.map((b) => {
+          const s = stored.get(b.id);
+          return s && s.exported === b.exported
+            ? { ...b, cleanup: s.cleanup, requires_review: s.requires_review, review_reasons: s.review_reasons, issues: s.issues }
+            : b;
+        }),
+      };
+      docRef.current = next;
+      setDoc(next);
+    } catch { /* the page is shown either way; Generate checks again on the server */ }
+  }, []);
+
   // the note belongs to the document it was made on
   useEffect(() => { setShadowMatchNote(null); }, [doc?.id]);
 
@@ -903,7 +981,7 @@ export function DocProvider({ children }: { children: ReactNode }) {
     selectedId, setSelectedId: selectOne, upload, updateField,
     createBlank, newDocOpen, setNewDocOpen, lastShadow, applyShadow, resolveShadow,
     matchShadows, matchingShadows, shadowMatchNote,
-    attachArtwork, attachingArtwork, artworkError,
+    attachArtwork, attachingArtwork, artworkError, findText, findingText, findTextNote, cleanupRev, syncCleanup,
     selectedIds, toggleSelect, selectAll, clearSelection, applyBatchEdit,
     addBlock, duplicateBlock, copySelected, pasteClipboard, deleteBlocks, uploadLibraryFont,
     reclassify, resetRole, refresh, roleBusyId, save, saving,
